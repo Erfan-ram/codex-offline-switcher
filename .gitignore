@@ -9,6 +9,7 @@ backups/
 exports/
 codex-auth-export-*/
 codex-auth-from-*/
+codex-auth-*.zip
 .pending-*/
 .account-switch-*/
 __pycache__/

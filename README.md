@@ -20,22 +20,39 @@ On macOS and Linux, run:
 python3 codex_accounts.py
 ```
 
-Choose **Save this computer's active account** to copy the current Codex login into a named profile. Choose **Import a profile from an export folder** when you already have a portable package. The menu also switches profiles, exports the active account, checks quotas and signs out locally.
+The dashboard checks saved accounts on startup and shows remaining five-hour and weekly capacity. Use Left/Right to select an account. The selected account's saved email and plan appear below the table when available. These labels come from saved token claims and may differ from the current subscription.
 
-Save your work before switching or signing out. The tool closes recognized Codex and VS Code processes before replacing or removing the local credential. If processes remain open, close them manually and retry.
+| Key | Action |
+| --- | --- |
+| S or Enter | Switch to the selected account |
+| E | Export the selected account as a ZIP |
+| C | Check the selected account's quota |
+| D | Remove the selected saved profile |
+| A | Save this computer's active account as a profile |
+| I | Import a ZIP package |
+| B | Export all saved profiles in one ZIP |
+| G | Import all profiles from a group ZIP |
+| R | Refresh all account quotas |
+| T | Display settings |
+| O | Sign out the active account on this computer |
+| Q or Esc | Exit |
 
-In an interactive terminal, the menu redraws in place as operations progress. Choose **1** to switch by profile number and **7** to remove a profile by number. Removal archives the saved copies under the app's local data directory and leaves the current Codex login in place.
-
-Choose **5** to show quota results directly below the menu. Type a displayed shortcut such as **S1** to switch to that profile. In **8 — Settings**, choose **Separate quota screen** if you prefer pages. On that screen, enter a profile number to switch, press Enter to return, or use N and P to browse more pages.
+Letter shortcuts act immediately in an interactive terminal. Save open work before switching or signing out. Removal archives a profile in the local removed-profiles directory for recovery. A profile's removal leaves the active Codex sign-in in place.
 
 ## Transfer a profile
 
-The import and export menu options use the Windows folder dialog through PowerShell, the macOS folder dialog through `osascript`, or `kdialog`/`zenity` on a Linux desktop. Import selects an existing package folder. Export creates a new package folder under the selected destination. If a desktop picker is unavailable, enter the path at the terminal prompt.
+The import and export menu options use the Windows folder dialog through PowerShell, the macOS folder dialog through `osascript`, or `kdialog`/`zenity` on a Linux desktop. Import selects a ZIP file. Export creates a new ZIP under the selected destination. Older package directories are also accepted through the command-line import option or the text fallback. If a desktop picker is unavailable, enter the path at the terminal prompt.
 
 **Use each Codex account on only one computer at a time with this tool.** Close Codex on the source computer before using the transferred profile on the destination. The tool copies the sign-in credentials, and concurrent use can cause token refresh conflicts.
 
-Use **Export this computer's active account** on the source machine, copy the resulting folder privately to the destination, and use **Import a profile from an export folder** there. Each export contains `auth.json`, `SHA256.txt` and `manifest.txt`. Treat the export folder like a password and keep it out of Git.
+Select the source profile and press E. Copy the resulting ZIP privately to the destination and press I to import it. The archive contains auth.json, SHA256.txt and manifest.txt. Treat the ZIP like a password and keep it out of Git.
 
 Profile management is local. **Check quota and reset credits** makes an authenticated read to ChatGPT and reports the five-hour and weekly limits, the reset countdown, and any available reset credits. It uses the existing access token.
 
 The terminal and live quota check have been exercised on Windows. Account changes were tested with dummy credentials on Windows. Native macOS and Linux runs are unverified.
+
+## Transfer all accounts
+
+Press **B — Export all** and choose a destination folder. On the other computer, run this version and press **G — Import all** to select the group ZIP. Every profile checksum is verified before importing starts. Matching accounts update their existing profile. A conflicting name for a different account receives a numeric suffix. Imported profiles do not become active automatically.
+
+Command-line alternatives are --export-all and --import-all /path/to/group.zip. These are available on Windows, macOS and Linux. Group exports contain credentials for every saved account. Keep them private.

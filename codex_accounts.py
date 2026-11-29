@@ -21,6 +21,7 @@ import tomllib
 import urllib.error
 import urllib.request
 import uuid
+import zipfile
 
 
 def codex_home():
@@ -113,8 +114,18 @@ def publish(parent, name, write):
     return destination
 
 
-def export_active(destination=None):
-    location, data = read_active()
+def export_active(destination=None, profile=None):
+    if profile is None:
+        location, data = read_active()
+    else:
+        location = codex_home()
+        data = read_saved(profile)
+        try:
+            _, active = read_active()
+            if identity(active) == identity(data):
+                data = active
+        except (OSError, ValueError):
+            pass
     parent = (destination if destination is not None else store_path() / "exports").resolve()
     if parent.is_relative_to(location):
         raise ValueError("The export destination must be outside CODEX_HOME.")
@@ -129,22 +140,132 @@ def export_active(destination=None):
         f"Creation date: {now.isoformat(timespec='seconds')}\n"
     )
 
-    def write(destination):
-        write_files(destination, data)
-        write_private(destination / "manifest.txt", manifest.encode("utf-8"))
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if profile:
+        name = name.replace("codex-auth-export-", f"codex-auth-{profile}-", 1)
+    destination = parent / f"{name}.zip"
+    with tempfile.TemporaryDirectory(prefix=".export-", dir=parent) as temporary:
+        archive = Path(temporary) / "package.zip"
+        write_private(archive, b"")
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as output:
+            output.writestr("auth.json", data)
+            output.writestr("SHA256.txt", f"{hashlib.sha256(data).hexdigest()}  auth.json\n")
+            output.writestr("manifest.txt", manifest)
+        if read_package(archive) != data:
+            raise ValueError("Export verification failed.")
+        archive.rename(destination)
+    return destination
 
-    return publish(parent, name, write)
 
-
-def read_package(directory):
-    data = (directory / "auth.json").read_bytes()
-    checksum = (directory / "SHA256.txt").read_text(encoding="utf-8-sig").strip()
+def read_package(directory, prefix=None):
+    if directory.is_file():
+        try:
+            with zipfile.ZipFile(directory) as archive:
+                entries = archive.infolist()
+                auth_entries = [entry for entry in entries if
+                                (entry.filename == prefix + "auth.json" if prefix is not None else
+                                 entry.filename == "auth.json" or entry.filename.endswith("/auth.json"))]
+                if len(auth_entries) != 1:
+                    raise ValueError("ZIP must contain exactly one auth.json.")
+                auth_entry = auth_entries[0]
+                prefix = auth_entry.filename.removesuffix("auth.json")
+                hashes = [entry for entry in entries if entry.filename == prefix + "SHA256.txt"]
+                if len(hashes) != 1 or auth_entry.file_size > 1024 * 1024 or hashes[0].file_size > 8192:
+                    raise ValueError("Invalid authentication package size or checksum file.")
+                # Read only the required files in memory, without extracting archive paths.
+                data = archive.read(auth_entry)
+                checksum = archive.read(hashes[0]).decode("utf-8-sig").strip()
+        except (zipfile.BadZipFile, RuntimeError, UnicodeError):
+            raise ValueError("Could not read the ZIP authentication package.") from None
+    else:
+        data = (directory / "auth.json").read_bytes()
+        checksum = (directory / "SHA256.txt").read_text(encoding="utf-8-sig").strip()
     match = re.fullmatch(r"(?:SHA256\s*\(auth\.json\)\s*=\s*)?([0-9a-f]{64})(?:[ \t]+\*?auth\.json)?",
                          checksum, re.IGNORECASE)
     if not match or match[1].lower() != hashlib.sha256(data).hexdigest():
         raise ValueError("Package SHA-256 does not match auth.json.")
     identity(data)
     return data
+
+
+def export_all(destination=None):
+    names = sorted(profile_ids())
+    if not names:
+        raise ValueError("No profiles to export.")
+    parent = (destination if destination is not None else store_path() / "exports").resolve()
+    if parent.is_relative_to(codex_home()):
+        raise ValueError("Choose an export destination outside CODEX_HOME.")
+    records = {name: read_saved(name) for name in names}
+    try:
+        _, active = read_active()
+        for name, data in records.items():
+            if identity(data) == identity(active):
+                records[name] = active
+    except (OSError, ValueError):
+        pass
+    parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    now = datetime.now(timezone.utc)
+    destination = parent / f"codex-auth-all-{now:%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}.zip"
+    with tempfile.TemporaryDirectory(prefix=".export-", dir=parent) as temporary:
+        staged = Path(temporary) / "accounts.zip"
+        write_private(staged, b"")
+        with zipfile.ZipFile(staged, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("profiles.json", json.dumps({"format": "codex-accounts-v1", "profiles": names}))
+            for name, data in records.items():
+                archive.writestr(f"profiles/{name}/auth.json", data)
+                archive.writestr(f"profiles/{name}/SHA256.txt", hashlib.sha256(data).hexdigest())
+            archive.writestr("manifest.txt", f"Source OS: {platform.system()}\nCreation date: {now.isoformat()}\nProfiles: {len(names)}\n")
+        if read_group(staged) != records:
+            raise ValueError("Group export verification failed.")
+        staged.rename(destination)
+    return destination
+
+
+def read_group(path):
+    try:
+        with zipfile.ZipFile(path) as archive:
+            index = archive.getinfo("profiles.json")
+            if index.file_size > 65536 or archive.namelist().count("profiles.json") != 1:
+                raise ValueError("Invalid group profile index.")
+            metadata = json.loads(archive.read(index))
+            if not isinstance(metadata, dict) or metadata.get("format") != "codex-accounts-v1":
+                raise ValueError("Unsupported group package format.")
+            names = metadata.get("profiles")
+            if (not isinstance(names, list) or not 1 <= len(names) <= 1000 or
+                    any(not isinstance(name, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", name) for name in names) or
+                    len(set(names)) != len(names)):
+                raise ValueError("Invalid profile names in group package.")
+        return {name: read_package(path, prefix=f"profiles/{name}/") for name in names}
+    except (zipfile.BadZipFile, KeyError, RuntimeError, UnicodeError):
+        raise ValueError("Could not read the group ZIP package.") from None
+
+
+def import_all(path):
+    records = read_group(path)  # Verify every checksum before saving any account.
+    existing = profile_ids()
+    plan = []
+    reserved = {"logout", "quota", "con", "prn", "aux", "nul"}
+    for name, data in records.items():
+        fingerprint = identity(data)
+        label = next((label for label, value in existing.items() if value == fingerprint), None)
+        if label is None:
+            base = name
+            label = base
+            suffix = 1
+            while (label in existing or label in reserved or re.fullmatch(r"(?:com|lpt)[0-9]", label)
+                   or (store_path() / "profiles" / label).exists()):
+                label = f"{base[:30]}-{suffix}"
+                suffix += 1
+        existing[label] = fingerprint
+        plan.append((label, data))
+    saved = []
+    for label, data in plan:
+        try:
+            saved.append(save_profile(label, data))
+        except (OSError, ValueError) as error:
+            raise ValueError(f"Saved {len(saved)}/{len(plan)} profiles; import stopped at {label}. "
+                             "Retrying will update accounts already imported.") from error
+    return saved
 
 
 def profile_ids():
@@ -421,19 +542,51 @@ def show_quotas(redraw, inline, notify, inline_results):
         return "No saved profiles to check."
     if inline:
         inline_results.clear()
+        inline_results.update({profile[0]: ["  Waiting for quota..."] for profile in profiles})
         for index, profile in enumerate(profiles, 1):
+            inline_results[profile[0]] = ["  Checking quota..."]
             notify(f"Checking {profile[0]} ({index}/{len(profiles)})...")
             inline_results[profile[0]] = quota_lines(*profile)[1:]
         return "Quota check complete."
     per_page = max(1, (shutil.get_terminal_size().lines - 6) // 8)
     pages = []
+    headings = []
     for index, profile in enumerate(profiles, 1):
         if (index - 1) % per_page == 0:
             pages.append([])
         notify(f"Checking {profile[0]} ({index}/{len(profiles)})...")
         heading, *details = quota_lines(*profile)
+        headings.append((heading, details))
         pages[-1].extend([f"  {index}  {heading}", *details, ""])
     page = 0
+    selected = 0
+    if redraw and sys.stdin.isatty():
+        def render_selection(index):
+            first = index // per_page * per_page
+            lines = [title, "", "Left / Right: select   S or Enter: switch   Q or Esc: return", ""]
+            for number in range(first, min(first + per_page, len(profiles))):
+                heading, details = headings[number]
+                marker = "> " if number == index else "  "
+                lines.extend([style(f"{marker}{heading}", 96), *details, ""])
+            draw_screen(lines, True)
+        while True:
+            choice, selected = navigation_input(render_selection, selected, len(profiles), "s", shortcuts=True)
+            name = profiles[selected][0]
+            if choice == "q":
+                return "Quota check complete."
+            if choice in ("s", f"s{selected + 1}"):
+                return change_account(name, notify)
+            if choice == "d":
+                result = remove_profile(name)
+                if name not in profile_ids():
+                    inline_results.pop(name, None)
+                return result
+            if choice == "e":
+                folder = choose_folder(f"Save ZIP for {name} to")
+                return f"Exported {name}:\n{export_active(folder, profile=name)}" if folder else "Export cancelled."
+            if choice == "c":
+                heading, *details = quota_lines(*profiles[selected])
+                headings[selected] = (heading, details)
     while True:
         draw_screen([title, "", *pages[page], f"Page {page + 1}/{len(pages)}"], redraw)
         prompt = "Profile number to switch / Enter to return"
@@ -461,7 +614,7 @@ def ask_profile(data):
     return "Cancelled."
 
 
-def folder_picker_commands(title):
+def folder_picker_commands(title, package=False):
     if sys.platform == "win32":
         # Keep the title separate from the script and run the native picker in an STA.
         bundled = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe"
@@ -486,6 +639,15 @@ try {
     $dialog.Dispose()
 }
 """
+        if package:
+            script = script.replace("FolderBrowserDialog", "OpenFileDialog")
+            first = script.index("    $dialog.Description")
+            last = script.index("    if ($dialog.ShowDialog()", first)
+            script = (script[:first] + """
+    $dialog.Title = [Console]::In.ReadLine()
+    $dialog.Filter = 'Codex package (*.zip)|*.zip'
+    $dialog.InitialDirectory = [Environment]::GetFolderPath('UserProfile')
+""" + script[last:]).replace("$dialog.SelectedPath", "$dialog.FileName")
         encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
         for powershell in filter(None, runtimes):
             yield [powershell, "-NoProfile", "-STA", "-EncodedCommand", encoded], (title + "\n").encode(), False
@@ -499,6 +661,8 @@ on run argv
     end try
 end run
 """
+        if package:
+            script = script.replace("choose folder", 'choose file of type {"zip"}')
         yield ["/usr/bin/osascript", "-e", script, title], b"", False
     elif sys.platform.startswith("linux") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         desktop = os.environ.get("XDG_CURRENT_DESKTOP", "").lower()
@@ -509,11 +673,14 @@ end run
                 args = ([path, "--title", title, "--getexistingdirectory", str(Path.home())] if tool == "kdialog"
                         else [path, "--file-selection", "--directory", f"--title={title}",
                               f"--filename={Path.home()}/"])
+                if package:
+                    args = ([path, "--title", title, "--getopenfilename", str(Path.home()), "*.zip"]
+                            if tool == "kdialog" else [path, "--file-selection", f"--title={title}", "--file-filter=*.zip"])
                 yield args, b"", True
 
 
-def choose_folder(title):
-    for command, input_data, cancel_is_one in folder_picker_commands(title):
+def choose_folder(title, package=False):
+    for command, input_data, cancel_is_one in folder_picker_commands(title, package=package):
         try:
             result = subprocess.run(command, input=input_data, capture_output=True)
         except OSError:
@@ -524,7 +691,7 @@ def choose_folder(title):
             if not folder:
                 return None
             path = Path(folder)
-            if path.is_dir():
+            if path.is_dir() or package and path.is_file():
                 return path
             raise ValueError("The selected location is not an accessible folder.")
         if cancel_is_one and result.returncode == 1 and not re.search(
@@ -538,14 +705,97 @@ def choose_folder(title):
     if len(folder) >= 2 and folder[0] in "'\"" and folder[-1] == folder[0]:
         folder = folder[1:-1]
     path = Path(folder).expanduser()
-    if not path.is_dir():
+    if not path.is_dir() and not (package and path.is_file()):
         raise ValueError("Choose an existing folder.")
     return path
+
+
+def account_description(name):
+    try:
+        data = read_saved(name)
+        try:
+            _, active = read_active()
+            if identity(active) == identity(data):
+                data = active
+        except (OSError, ValueError):
+            pass
+        token = json.loads(data)["tokens"].get("id_token", "")
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        account = claims.get("https://api.openai.com/auth") or {}
+        # These labels come from saved claims, not a live subscription check.
+        email = claims.get("email")
+        plan = account.get("chatgpt_plan_type")
+        values = [str(value) for value in (email, plan) if isinstance(value, str)]
+        label = "  |  ".join(values)
+        return "".join(char for char in label if char.isprintable())[:100]
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return ""
 
 
 def draw_screen(lines, redraw):
     prefix = "\033[2J\033[H" if redraw else "\n"
     print(prefix + "\n".join(lines), flush=True)
+
+
+def read_key():
+    if os.name == "nt":
+        import msvcrt
+        key = msvcrt.getwch()
+        if key in ("\x00", "\xe0"):
+            return {"K": "left", "M": "right"}.get(msvcrt.getwch(), "")
+        return key
+    import select
+    import termios
+    import tty
+    descriptor = sys.stdin.fileno()
+    previous = termios.tcgetattr(descriptor)
+    try:
+        tty.setcbreak(descriptor)
+        key = os.read(descriptor, 1).decode("utf-8", errors="ignore")
+        if key == "\x1b":
+            sequence = ""
+            for _ in range(2):
+                if not select.select([descriptor], [], [], 0.06)[0]:
+                    break
+                sequence += os.read(descriptor, 1).decode("ascii", errors="ignore")
+            return {"[D": "left", "[C": "right", "OD": "left", "OC": "right"}.get(sequence, key)
+        return key
+    finally:
+        termios.tcsetattr(descriptor, termios.TCSADRAIN, previous)
+
+
+def navigation_input(render, selected, count, switch_prefix, shortcuts=False):
+    buffer = ""
+    render(selected)
+    print("Command > ", end="", flush=True)
+    while True:
+        key = read_key()
+        if key in ("left", "right"):
+            selected = (selected + (1 if key == "right" else -1)) % count
+            buffer = ""
+            render(selected)
+            print("Command > ", end="", flush=True)
+        elif key in ("\r", "\n"):
+            print()
+            return buffer.strip().lower() or f"{switch_prefix}{selected + 1}", selected
+        elif key == "\x1b":
+            print()
+            return "q", selected
+        elif key == "\x03":
+            raise KeyboardInterrupt
+        elif key == "\x04":
+            raise EOFError
+        elif key in ("\b", "\x7f"):
+            if buffer:
+                buffer = buffer[:-1]
+                print("\b \b", end="", flush=True)
+        elif key.isascii() and key.isprintable():
+            if shortcuts and key.lower() in "saiercdtoqbg":
+                print(key)
+                return key.lower(), selected
+            buffer += key
+            print(key, end="", flush=True)
 
 
 def profile_at(choice, profiles):
@@ -599,13 +849,13 @@ def change_quota_layout(current, redraw):
         style("Settings", "1;96"),
         f"Quota display: {current}",
         "",
-        "  1  Inline, below the main menu",
-        "  2  Separate quota screen",
+        "  I  Inline, below the main menu",
+        "  P  Separate quota screen",
     ], redraw)
-    choice = input("Choose a layout (Enter to keep current) > ").strip()
-    if choice not in ("1", "2"):
+    choice = input("Choose a layout (Enter to keep current) > ").strip().lower()
+    if choice not in ("i", "p"):
         return current, "Settings unchanged."
-    selected = "inline" if choice == "1" else "separate"
+    selected = "inline" if choice == "i" else "separate"
     store = store_path()
     store.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.TemporaryDirectory(prefix=".settings-", dir=store) as temporary:
@@ -615,52 +865,94 @@ def change_quota_layout(current, redraw):
     return selected, f"Quota display set to {selected}."
 
 
-def menu_lines(inline_results):
+def menu_lines(inline_results, selected=0):
     profiles = profile_ids()
     try:
         _, current = read_active()
         fingerprint = identity(current)
         active = next((name for name, value in profiles.items() if value == fingerprint), "Unsaved account")
-    except (ValueError, OSError) as error:
-        active = str(error)
-    if inline_results:
-        lines = [
-            style("Codex Offline Switcher", "1;96"),
-            f"Active: {active}",
-            "1 Switch  2 Save active  3 Import  4 Export  5 Refresh quota",
-            "6 Sign out  7 Remove profile  8 Settings  0 Exit",
-            "",
-            style("Account quota   ·   Type S + profile number to switch", "1;96"),
-        ]
-        for number, (name, details) in enumerate(inline_results.items(), 1):
-            lines.extend([f"  {style(f'S{number}', 96)}  {style(name, '1;97')}", *details, ""])
-        return lines
-    lines = [
-        style("Codex Offline Switcher", "1;96"),
-        style("─" * 48, 90),
-        f"  Active account   {style(active, '1;97')}",
-        "  Saved profiles   " + (", ".join(sorted(profiles)) or "(none)"),
-        "",
-        style("Switch and save profiles", "1;97"),
-        f"  {style('1', 96)}  Switch to a saved profile",
-        f"  {style('2', 96)}  Save this computer's active account",
-        f"  {style('7', 96)}  Remove a saved profile",
-        "",
-        style("Transfer between computers", "1;97"),
-        f"  {style('3', 96)}  Import a profile from an export folder",
-        f"  {style('4', 96)}  Export this computer's active account",
-        "",
-        style("Status and sign-out", "1;97"),
-        f"  {style('5', 96)}  Check quota and reset credits",
-        f"  {style('6', 96)}  Sign out on this computer",
-        f"  {style('8', 96)}  Settings",
-        f"  {style('0', 96)}  Exit menu",
-        "",
+    except (ValueError, OSError):
+        active = "No usable local sign-in"
+    width = min(78, max(40, shutil.get_terminal_size().columns - 2))
+    actions = [
+        "  Selected:  S Switch   E Export   C Check quota   D Remove",
+        "  General:   A Save active   I Import   R Refresh all",
+        "  Transfer:  B Export all    G Import all",
+        "             T Settings     O Sign out active   Q Exit",
     ]
-    if shutil.get_terminal_size().lines >= 28:
-        lines.insert(12, style("     Choose the folder containing auth.json and SHA256.txt.", 90))
-        lines.insert(8, style("     Copy the current Codex login into a named profile.", 90))
+    if width < 60:
+        actions = ["  S Switch  E Export  C Check  D Remove",
+                   "  A Save active  I Import  R Refresh",
+                   "  B Export all  G Import all",
+                   "  T Settings  O Sign out active  Q Exit"]
+    lines = [
+        style("CODEX ACCOUNTS", "1;96") + f"   Active: {active}",
+        style("─" * width, 90),
+        *actions,
+        style("─" * width, 90),
+    ]
+    if not inline_results:
+        lines.extend([
+            style("Saved profiles", "1;97"),
+            *[f"     {name}" + ("  " + style("active", 92) if name == active else "")
+              for index, name in enumerate(sorted(profiles), 1)],
+            "",
+        style("A: save active account   R: load quotas", 90),
+        ])
+        if not profiles:
+            lines.insert(7, "  No profiles saved. Press A to save the current account.")
+        return lines
+
+    names = list(inline_results)
+    selected = min(selected, len(names) - 1)
+    compact = width < 74
+    header = ("   ACCOUNT       5H LEFT  WEEK LEFT  RESET"
+              if compact else "   ACCOUNT               5-HOUR LEFT          WEEKLY LEFT        RESETS")
+    lines.append(style(header, "1;97"))
+    # Reserve space for controls, selected-account details, status and input.
+    visible = max(1, shutil.get_terminal_size().lines - 19)
+    first = min(max(0, selected - visible + 1), max(0, len(names) - visible))
+    for index in range(first, min(first + visible, len(names))):
+        name = names[index]
+        details = inline_results[name]
+        plain = [re.sub(r"\x1b\[[0-9;]*m", "", line) for line in details]
+
+        def remaining(label):
+            line = next((line for line in plain if line.strip().startswith(label)), "")
+            match = re.search(r"([\d.]+)% left", line)
+            if not match:
+                return "--" if compact else "  unavailable"
+            value = float(match[1])
+            if compact:
+                return f"{value:g}%"
+            filled = min(8, max(0, round(value * 8 / 100)))
+            color = 91 if value <= 10 else 93 if value <= 30 else 92
+            bar = style("█" * filled, color) + style("░" * (8 - filled), 90)
+            return f"{bar} {value:>3g}%"
+
+        credits = next((line.split("Reset credits", 1)[1].strip() for line in plain if "Reset credits" in line), "--")
+        credits = credits.removesuffix(" available").replace("Availability unknown", "--")
+        marker = " >" if index == selected else "  "
+        label = name[:10 if compact else 18] + (" *" if name == active else "")
+        # Apply highlight only to the name so capacity colors stay meaningful.
+        lead = f"{marker} {label:<14}" if compact else f"{marker} {label:<22}"
+        if index == selected:
+            lead = style(lead, "1;96")
+        row = (f"{lead} {remaining('5-hour'):<8} {remaining('Weekly'):<10} {credits}"
+               if compact else f"{lead} {remaining('5-hour')}      {remaining('Weekly')}      {credits}")
+        lines.append(row)
+    if len(names) > visible:
+        lines.append(style(f"  Profiles {first + 1}-{min(first + visible, len(names))} of {len(names)}", 90))
+    lines.extend([
+        style("─" * width, 90),
+        style(f"{names[selected]}   " + ("ACTIVE ACCOUNT" if names[selected] == active else "SELECTED FOR SWITCH"), "1;97"),
+        style((account_description(names[selected]) or "Account details unavailable in saved credentials.")[:width], 90),
+        *inline_results[names[selected]],
+        "",
+        style("Left/Right select | Enter switch | Q or Esc exit", 90),
+    ])
     return lines
+
 
 
 def terminal_menu():
@@ -669,59 +961,103 @@ def terminal_menu():
         print("\033[?1049h", end="", flush=True)
     status = ""
     layout = quota_layout()
-    inline_results = {}
+    inline_results = {name: ["  Press C to check quota."] for name in sorted(profile_ids())}
+    selected = 0
 
     def notify(message):
         if redraw:
-            draw_screen([*menu_lines(inline_results), style(message, 96)], True)
+            draw_screen([*menu_lines(inline_results, selected), style(message, 96)], True)
         else:
             print(message, flush=True)
 
     try:
-        while True:
-            lines = menu_lines(inline_results)
-            if status:
-                lines.append(status)
-            draw_screen(lines, redraw)
-            choice = input(style("Select an option › ", 0)).strip().lower()
+        if redraw and sys.stdin.isatty():
             try:
-                if choice == "0":
+                status = show_quotas(redraw, True, notify, inline_results)
+            except (OSError, ValueError) as error:
+                status = style(f"Quota check stopped: {error}", 91)
+        while True:
+            def render_selection(index):
+                lines = menu_lines(inline_results, index)
+                if status:
+                    lines.append(status)
+                draw_screen(lines, redraw)
+
+            if inline_results and redraw and sys.stdin.isatty():
+                selected = min(selected, len(inline_results) - 1)
+                choice, selected = navigation_input(render_selection, selected, len(inline_results), "s", shortcuts=True)
+            else:
+                render_selection(selected)
+                choice = input(style("Select an option › ", 0)).strip().lower()
+            try:
+                names = list(inline_results)
+                selected = min(selected, max(0, len(names) - 1))
+                name = names[selected] if names else None
+                if choice in ("q", "0"):
                     return
-                if choice == "1" or choice.startswith("s") and inline_results:
-                    name = (select_profile("Switch to a saved", redraw) if choice == "1"
-                            else profile_at(choice[1:], list(inline_results)))
-                    if name is None and choice != "1":
-                        raise ValueError("Choose a displayed switch number, such as S1.")
-                    status = change_account(name, notify) if name else "Cancelled."
-                elif choice == "2":
+                if choice.startswith("s") and choice != "s":
+                    choice = "s" if choice == f"s{selected + 1}" else choice
+                if choice in ("s", "e", "c", "d") and name is None:
+                    raise ValueError("Save or import a profile first.")
+                if choice == "s":
+                    status = change_account(name, notify)
+                elif choice == "a":
                     status = ask_profile(read_active()[1])
-                elif choice == "3":
-                    notify("Choose the folder containing auth.json and SHA256.txt...")
-                    folder = choose_folder("Select the package folder to import")
+                    for label in sorted(profile_ids()):
+                        inline_results.setdefault(label, ["  Press C to check quota."])
+                elif choice == "i":
+                    notify("Choose the exported ZIP package...")
+                    folder = choose_folder("Import a Codex ZIP package", package=True)
                     status = ask_profile(read_package(folder)) if folder is not None else "Import cancelled."
-                elif choice == "4":
-                    notify("Choose a destination folder for the export...")
-                    folder = choose_folder("Select where to create the export folder")
+                    for label in sorted(profile_ids()):
+                        inline_results.setdefault(label, ["  Press C to check quota."])
+                elif choice == "e":
+                    notify(f"Choose an export destination for {name}...")
+                    folder = choose_folder(f"Save ZIP for {name} to")
                     if folder is None:
                         status = "Export cancelled."
                     else:
-                        notify("Verifying and writing the export...")
-                        status = f"Export created:\n{export_active(folder)}"
-                elif choice == "5":
+                        notify(f"Exporting {name}...")
+                        status = f"Exported {name}:\n{export_active(folder, profile=name)}"
+                elif choice == "b":
+                    folder = choose_folder("Save all accounts as a ZIP")
+                    if folder is None:
+                        status = "Group export cancelled."
+                    else:
+                        notify("Verifying and exporting all profiles...")
+                        status = f"Exported all profiles:\n{export_all(folder)}"
+                elif choice == "g":
+                    package = choose_folder("Import all accounts from a group ZIP", package=True)
+                    if package is None:
+                        status = "Group import cancelled."
+                    else:
+                        notify("Verifying all accounts in the group ZIP...")
+                        saved = import_all(package)
+                        status = f"Imported {len(saved)} profiles: " + ", ".join(saved)
+                        for label in sorted(profile_ids()):
+                            inline_results.setdefault(label, ["  Press C to check quota."])
+                elif choice == "c":
+                    notify(f"Checking {name}...")
+                    fingerprint = profile_ids()[name]
+                    try:
+                        _, active = read_active()
+                    except (OSError, ValueError):
+                        active = None
+                    inline_results[name] = quota_lines(name, fingerprint, active)[1:]
+                    status = f"Updated quota for {name}."
+                elif choice == "r":
                     status = show_quotas(redraw, layout == "inline", notify, inline_results)
-                elif choice == "6":
+                elif choice == "o":
                     status = change_account(None, notify)
-                elif choice == "7":
-                    name = select_profile("Remove a saved", redraw)
-                    status = remove_profile(name) if name else "Removal cancelled."
-                    if name and name not in profile_ids():
+                elif choice == "d":
+                    status = remove_profile(name)
+                    if name not in profile_ids():
                         inline_results.pop(name, None)
-                elif choice == "8":
+                        selected = min(selected, max(0, len(inline_results) - 1))
+                elif choice == "t":
                     layout, status = change_quota_layout(layout, redraw)
-                    if layout == "separate":
-                        inline_results.clear()
                 else:
-                    status = style("Choose a displayed option.", 93)
+                    status = style("Press one of the displayed shortcut letters.", 93)
             except (OSError, ValueError, subprocess.SubprocessError) as error:
                 status = style(f"Operation stopped: {error}", 91)
     finally:
@@ -735,6 +1071,8 @@ def main():
     actions.add_argument("--export-active", action="store_true")
     actions.add_argument("--add-active", metavar="NAME")
     actions.add_argument("--import-package", nargs=2, metavar=("FOLDER", "NAME"))
+    actions.add_argument("--export-all", action="store_true")
+    actions.add_argument("--import-all", metavar="ZIP")
     arguments = parser.parse_args()
     try:
         if arguments.export_active:
@@ -744,6 +1082,10 @@ def main():
         elif arguments.import_package:
             folder, name = arguments.import_package
             print(save_profile(name, read_package(Path(folder))))
+        elif arguments.export_all:
+            print(export_all())
+        elif arguments.import_all:
+            print("Imported profiles: " + ", ".join(import_all(Path(arguments.import_all))))
         else:
             terminal_menu()
     except (EOFError, KeyboardInterrupt):
