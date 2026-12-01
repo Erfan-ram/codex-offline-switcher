@@ -4,8 +4,10 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
+import os
 from pathlib import Path
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -21,6 +23,7 @@ ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
     "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
     "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+    "/fonts/Vazirmatn-Variable.woff2": ("fonts/Vazirmatn-Variable.woff2", "font/woff2"),
 }
 MAX_UPLOAD = 32 * 1024 * 1024
 ACTION_ERRORS = {
@@ -32,6 +35,7 @@ ACTION_ERRORS = {
     "/api/save": "ذخیرهٔ حساب فعال ممکن نشد.",
     "/api/sign-out": "خروج از حساب ممکن نشد.",
     "/api/switch": "تعویض حساب ممکن نشد.",
+    "/api/terminal": "باز کردن ترمینال ممکن نشد. برنامهٔ ترمینال دستگاه رو بررسی کن.",
 }
 PROFILE_ERRORS = {
     "Use 1–40 ASCII": "نام پروفایل باید ۱ تا ۴۰ کاراکتر انگلیسی باشه و با حرف یا عدد شروع بشه. خط تیره و زیرخط هم مجازن.",
@@ -115,6 +119,47 @@ def quota_for(name):
     return result
 
 
+def open_terminal():
+    script = Path(__file__).with_name("codex_accounts.py").resolve()
+    command = [sys.executable, str(script)]
+    if sys.platform == "win32":
+        cmd = str(Path(os.environ["SystemRoot"]) / "System32" / "cmd.exe")
+        environment = {**os.environ, "CODEX_TERMINAL_PYTHON": command[0], "CODEX_TERMINAL_SCRIPT": command[1]}
+        # cmd.exe parses its own command string. The paths expand inside double quotes.
+        arguments = f'{subprocess.list2cmdline([cmd])} /d /v:off /s /k ""%CODEX_TERMINAL_PYTHON%" "%CODEX_TERMINAL_SCRIPT%""'
+        subprocess.Popen(arguments, executable=cmd, cwd=script.parent, env=environment,
+                         creationflags=subprocess.CREATE_NEW_CONSOLE)
+    elif sys.platform == "darwin":
+        directory = Path(tempfile.mkdtemp(prefix="codex-terminal-"))
+        launcher = directory / "Codex Accounts.command"
+        lines = ["#!/bin/sh", f"/bin/rm -f {shlex.quote(str(launcher))}",
+                 f"/bin/rmdir {shlex.quote(str(directory))}", f"cd {shlex.quote(str(script.parent))} || exit 1"]
+        if "CODEX_HOME" in os.environ:
+            lines.append(f"export CODEX_HOME={shlex.quote(os.environ['CODEX_HOME'])}")
+        lines.append("exec " + shlex.join(command))
+        try:
+            accounts.write_private(launcher, ("\n".join(lines) + "\n").encode())
+            launcher.chmod(0o700)
+            subprocess.run(["/usr/bin/open", "-a", "Terminal", str(launcher)], check=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+    elif sys.platform.startswith("linux"):
+        for name, options in (
+            ("x-terminal-emulator", ["-e"]), ("gnome-terminal", ["--"]),
+            ("konsole", ["-e"]), ("xfce4-terminal", ["-x"]),
+            ("mate-terminal", ["-x"]), ("alacritty", ["-e"]),
+            ("kitty", []), ("foot", []), ("xterm", ["-e"]),
+        ):
+            executable = shutil.which(name)
+            if executable:
+                subprocess.Popen([executable, *options, *command], cwd=script.parent, start_new_session=True)
+                return
+        raise DashboardError("برنامهٔ ترمینال پیدا نشد. یک ترمینال نصب کن یا دستور python3 codex_accounts.py رو اجرا کن.")
+    else:
+        raise DashboardError("باز کردن مستقیم ترمینال در این سیستم‌عامل پشتیبانی نمی‌شه.")
+
+
 class DashboardServer(ThreadingHTTPServer):
     def __init__(self, port):
         super().__init__(("127.0.0.1", port), DashboardHandler)
@@ -140,7 +185,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Security-Policy",
                          "default-src 'none'; script-src 'self'; style-src 'self'; "
-                         "connect-src 'self'; img-src 'self' data:; "
+                         "connect-src 'self'; img-src 'self' data:; font-src 'self'; "
                          "base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
@@ -235,6 +280,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if self.path == "/api/sign-out":
             accounts.change_account(None, print, confirm=False)
             return {"message": "حساب فعالی روی این دستگاه باقی نمونده."}
+        if self.path == "/api/terminal":
+            open_terminal()
+            return {"message": "ترمینال کدکس باز شد."}
         raise DashboardError("درخواست معتبر نیست.")
 
     def import_package(self, contents, name):

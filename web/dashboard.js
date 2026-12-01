@@ -2,8 +2,6 @@
 
 const byId = (id) => document.getElementById(id);
 const token = document.querySelector('meta[name="codex-token"]').content;
-const platform = navigator.userAgentData?.platform || navigator.platform || "";
-const terminalCommand = /^win/i.test(platform) ? "py -3 codex_accounts.py" : "python3 codex_accounts.py";
 const state = {
   profiles: [], active: null, selected: null, quota: new Map(), pending: new Set(),
   refreshing: false, action: null, busy: false,
@@ -232,7 +230,6 @@ function openDialog(action) {
     switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهات رو ذخیره کن. برنامه‌های کدکس و VS Code ممکنه موقع تعویض حساب بسته بشن.", "تعویض حساب"],
     remove: [`پروفایل «${name}» حذف بشه؟`, "یک نسخه برای بازیابی روی دستگاه می‌مونه. حساب فعال کدکس به کارش ادامه می‌ده.", "حذف پروفایل"],
     "sign-out": ["از حساب فعال روی این دستگاه خارج می‌شی؟", "اول کارهات رو ذخیره کن. ممکنه برنامه‌های کدکس و VS Code بسته بشن. پروفایل‌های ذخیره‌شده همچنان در دسترس هستن.", "خروج از حساب"],
-    terminal: ["حالت ترمینال", "این دستور رو از پوشهٔ برنامه اجرا کن.", "کپی دستور"],
   };
   const [title, description, submit] = settings[action];
   state.action = {type: action, name};
@@ -257,7 +254,6 @@ function openDialog(action) {
       field("فایل ZIP", element("input", {name: "package", type: "file", accept: ".zip,application/zip", required: ""})),
       label);
   }
-  if (action === "terminal") fields.append(element("code", {dir: "ltr"}, terminalCommand));
   dialog.showModal();
   (fields.querySelector("input, select") || dialog.querySelector(".dialog-actions [data-action]")).focus();
 }
@@ -291,16 +287,6 @@ byId("action-form").addEventListener("submit", async (event) => {
   setDialogError();
   dialogBusy(true);
   try {
-    if (type === "terminal") {
-      try {
-        await navigator.clipboard.writeText(terminalCommand);
-      } catch {
-        throw new Error("کپی خودکار ممکن نشد. دستور رو انتخاب و کپی کن.");
-      }
-      dialog.close();
-      notice("دستور ترمینال کپی شد.");
-      return;
-    }
     let result;
     if (type === "import") {
       const file = fields.get("package");
@@ -340,7 +326,18 @@ document.addEventListener("click", async (event) => {
     renderDetails();
     [...document.querySelectorAll(".profile-button")].find((item) => item.dataset.profile === profile)?.focus();
   }
-  if (["save", "import", "remove", "switch", "sign-out", "terminal"].includes(action)) openDialog(action);
+  if (["save", "import", "remove", "switch", "sign-out"].includes(action)) openDialog(action);
+  if (action === "terminal") {
+    target.disabled = true;
+    try {
+      const result = await request("terminal", {body: {}});
+      notice(result.message);
+    } catch (error) {
+      notice(error.message, true);
+    } finally {
+      target.disabled = false;
+    }
+  }
   if (action === "close-dialog") dialog.close();
   if (action === "quota") await checkQuota(state.selected);
   if (action === "refresh") await refreshLimits();

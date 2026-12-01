@@ -1,6 +1,13 @@
+@font-face {
+  font-family: Vazirmatn;
+  src: url("/fonts/Vazirmatn-Variable.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
-  font-family: "Geeza Pro", Tahoma, "Segoe UI", Arial, sans-serif;
+  font-family: Vazirmatn, Tahoma, "Segoe UI", Arial, sans-serif;
   color: #eef4f1;
   background: #101413;
   --surface: #171d1b;
@@ -182,8 +189,6 @@ dialog p { color: var(--subtle); font-size: .92rem; line-height: 1.5; }
 .dialog-field select { appearance: none; background: linear-gradient(45deg, transparent 50%, #b4c9ba 50%) 12px 50% / 5px 5px no-repeat, linear-gradient(135deg, #b4c9ba 50%, transparent 50%) 17px 50% / 5px 5px no-repeat, #101813; padding-inline-end: 29px; }
 #dialog-error { color: var(--danger); margin-top: 12px; overflow-wrap: anywhere; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-code { padding: 10px; border: 1px solid var(--border); border-radius: 7px; background: #111814; color: var(--mint); overflow-wrap: anywhere; }
-
 @media (max-width: 1080px) {
   body { grid-template-columns: 185px minmax(0, 1fr); }
   .sidebar { padding-inline: 10px; }

@@ -16,6 +16,8 @@ python3 codex_accounts.py --web
 
 On Windows, use `py -3 codex_accounts.py --web`. The dashboard opens in your browser and uses the same local SQLite accounts as the terminal. Use it to switch accounts, check limits, and transfer single profiles or group ZIPs. The server listens on `127.0.0.1` on your own computer. Each user runs their own copy. Press Ctrl+C in the terminal to stop it. Add `--no-browser` to print the URL, or `--port 8765` to choose a port.
 
+The Persian dashboard bundles the [Vazirmatn](https://github.com/rastikerdar/vazirmatn) font under the [SIL Open Font License](web/fonts/OFL.txt). Its **حالت ترمینال** button opens the account menu in Command Prompt on Windows, Terminal on macOS, or an available graphical terminal emulator on Linux.
+
 ### Terminal
 
 On Windows, run:

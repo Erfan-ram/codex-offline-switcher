@@ -1,7 +1,10 @@
 import http.client
 from io import BytesIO
 import json
+import os
 from pathlib import Path
+import shlex
+import sys
 import tempfile
 from threading import Thread
 import unittest
@@ -50,6 +53,20 @@ class DashboardTests(unittest.TestCase):
                                       headers={"Origin": "https://other.example"})[0], 403)
         self.assertEqual(accounts.profile_ids(), {})
 
+    def test_terminal_requires_authorized_post(self):
+        with patch.object(accounts_web, "open_terminal") as launch:
+            self.assertEqual(self.request("/api/terminal", body={},
+                                          headers={"Origin": "https://other.example"})[0], 403)
+            self.assertEqual(self.request("/api/terminal")[0], 404)
+            launch.assert_not_called()
+            self.assertEqual(self.request("/api/terminal", body={})[0], 200)
+            launch.assert_called_once_with()
+
+    def test_dashboard_serves_local_font(self):
+        status, content = self.request("/fonts/Vazirmatn-Variable.woff2")
+        self.assertEqual(status, 200)
+        self.assertTrue(content.startswith(b"wOF2"))
+
     def test_web_and_terminal_share_profiles_and_zip_format(self):
         self.assertEqual(self.request("/api/save", body={"name": "personal"})[0], 200)
         self.assertEqual(accounts.read_saved("personal"), self.active)
@@ -75,3 +92,40 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(accounts.read_active()[1], other)
         backups = list((accounts.store_path() / "backups").iterdir())
         self.assertEqual([accounts.read_package(path) for path in backups], [self.active])
+
+
+class TerminalLaunchTests(unittest.TestCase):
+    def test_mac_launches_command_file_in_terminal(self):
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with (patch.object(accounts_web.sys, "platform", "darwin"),
+              patch.object(accounts_web.tempfile, "mkdtemp", return_value=str(directory)),
+              patch.dict(os.environ, {"CODEX_HOME": "/tmp/Codex user data"}),
+              patch.object(accounts_web.subprocess, "run") as run):
+            accounts_web.open_terminal()
+        launcher = directory / "Codex Accounts.command"
+        run.assert_called_once_with(["/usr/bin/open", "-a", "Terminal", str(launcher)], check=True, timeout=5)
+        contents = launcher.read_text(encoding="utf-8")
+        self.assertIn("export CODEX_HOME='/tmp/Codex user data'", contents)
+        self.assertIn("exec " + shlex.join([sys.executable, str(Path(accounts.__file__).resolve())]), contents)
+
+    def test_windows_opens_cmd_with_new_console(self):
+        with (patch.object(accounts_web.sys, "platform", "win32"),
+              patch.dict(os.environ, {"SystemRoot": "C:/Windows"}),
+              patch.object(accounts_web.subprocess, "CREATE_NEW_CONSOLE", 16, create=True),
+              patch.object(accounts_web.subprocess, "Popen") as start):
+            accounts_web.open_terminal()
+        args, kwargs = start.call_args
+        self.assertIn('/k ""%CODEX_TERMINAL_PYTHON%" "%CODEX_TERMINAL_SCRIPT%""', args[0])
+        self.assertEqual(Path(kwargs["executable"]).name, "cmd.exe")
+        self.assertEqual(kwargs["creationflags"], 16)
+        self.assertEqual(kwargs["env"]["CODEX_TERMINAL_SCRIPT"], str(Path(accounts.__file__).resolve()))
+
+    def test_linux_runs_available_terminal_with_separate_arguments(self):
+        terminal = "/usr/bin/gnome-terminal"
+        with (patch.object(accounts_web.sys, "platform", "linux"),
+              patch.object(accounts_web.shutil, "which", side_effect=lambda name: terminal if name == "gnome-terminal" else None),
+              patch.object(accounts_web.subprocess, "Popen") as start):
+            accounts_web.open_terminal()
+        script = Path(accounts.__file__).resolve()
+        start.assert_called_once_with([terminal, "--", sys.executable, str(script)],
+                                      cwd=script.parent, start_new_session=True)
