@@ -9,6 +9,9 @@ const state = {
   refreshing: false, action: null, busy: false,
 };
 const dialog = byId("action-dialog");
+const locale = "fa-IR";
+const numberFormat = new Intl.NumberFormat(locale);
+const percentFormat = new Intl.NumberFormat(locale, {style: "percent", maximumFractionDigits: 0});
 
 function element(tag, attributes = {}, ...children) {
   const node = document.createElement(tag);
@@ -28,10 +31,15 @@ async function request(path, {body, type = "application/json", headers = {}, bin
     options.headers["Content-Type"] = type;
     options.body = type === "application/json" ? JSON.stringify(body) : body;
   }
-  const response = await fetch("/api/" + path, options);
+  let response;
+  try {
+    response = await fetch("/api/" + path, options);
+  } catch {
+    throw new Error("ارتباط با داشبورد محلی قطع شده. بررسی کن که برنامه هنوز در حال اجرا باشه.");
+  }
   if (!response.ok) {
     const payload = await response.json().catch(() => ({}));
-    throw new Error(payload.error || "Codex Accounts could not complete the request.");
+    throw new Error(payload.error || "انجام درخواست ممکن نشد. دوباره تلاش کن.");
   }
   return binary ? response : response.json();
 }
@@ -57,7 +65,7 @@ function showView(view) {
   const accounts = view === "accounts";
   byId("accounts-view").hidden = !accounts;
   byId("transfer-view").hidden = accounts;
-  byId("breadcrumb").textContent = accounts ? "Accounts" : "Backup & transfer";
+  byId("breadcrumb").textContent = accounts ? "حساب‌ها" : "پشتیبان‌گیری و انتقال";
   document.querySelectorAll("nav [data-view]").forEach((tab) => {
     if (tab.dataset.view === view) tab.setAttribute("aria-current", "page");
     else tab.removeAttribute("aria-current");
@@ -70,7 +78,7 @@ function avatar(name) {
 }
 
 function percent(value) {
-  return typeof value === "number" ? `${Math.round(value)}%` : "—";
+  return typeof value === "number" ? percentFormat.format(value / 100) : "—";
 }
 
 function renderProfiles() {
@@ -79,20 +87,20 @@ function renderProfiles() {
     [profile.name, profile.email, profile.plan].some((value) => value.toLowerCase().includes(query)));
   const list = byId("profile-list");
   if (filtered.length === 0) {
-    const message = state.profiles.length ? "No profiles match your search." :
-      "Save the active Codex account or import a backup to get started.";
+    const message = state.profiles.length ? "پروفایلی مطابق جست‌وجو پیدا نشد." :
+      "حساب فعال رو ذخیره کن یا یک فایل پشتیبان وارد کن.";
     list.replaceChildren(element("p", {class: "empty-state"}, message));
     return;
   }
 
-  const table = element("table", {"aria-label": "Saved profiles"});
-  const headings = ["Profile", "5-hour left", "Weekly left"].map((label) => element("th", {scope: "col"}, label));
+  const table = element("table", {"aria-label": "پروفایل‌های ذخیره‌شده"});
+  const headings = ["پروفایل", "ماندهٔ ۵ ساعته", "ماندهٔ هفتگی"].map((label) => element("th", {scope: "col"}, label));
   table.append(element("thead", {}, element("tr", {}, ...headings)));
   const rows = element("tbody");
   for (const profile of filtered) {
     const selected = profile.name === state.selected;
-    const label = element("span", {class: "profile-label"}, element("strong", {}, profile.name),
-      element("small", {}, profile.active ? "Active session" : profile.email || profile.plan || "Saved profile"));
+    const label = element("span", {class: "profile-label"}, element("strong", {dir: "auto"}, profile.name),
+      element("small", {dir: "auto"}, profile.active ? "حساب فعال" : profile.email || profile.plan || "پروفایل ذخیره‌شده"));
     const control = element("button", {type: "button", class: "profile-button",
       "data-profile": profile.name, "aria-pressed": String(selected)}, avatar(profile.name), label);
     const quota = state.quota.get(profile.name);
@@ -116,7 +124,7 @@ function quotaWindow(label, window) {
       const reset = new Date(window.reset * 1000);
       const sameDay = now.toDateString() === reset.toDateString();
       const options = sameDay ? {timeStyle: "short"} : {dateStyle: "medium", timeStyle: "short"};
-      info.append(element("small", {class: "quota-reset"}, "Resets " + reset.toLocaleString(undefined, options)));
+      info.append(element("small", {class: "quota-reset"}, "بازنشانی: " + reset.toLocaleString(locale, options)));
     }
   }
   return info;
@@ -126,43 +134,43 @@ function renderDetails() {
   const detail = byId("detail");
   const profile = state.profiles.find((item) => item.name === state.selected);
   if (!profile) {
-    detail.replaceChildren(element("p", {class: "empty-state"}, "Profile details will appear here."));
+    detail.replaceChildren(element("p", {class: "empty-state"}, "جزئیات پروفایل انتخاب‌شده اینجا نمایش داده می‌شه."));
     return;
   }
   const identity = element("div", {class: "detail-identity"}, avatar(profile.name),
-    element("div", {}, element("h2", {}, profile.name), element("p", {}, profile.email || "Saved Codex profile")));
+    element("div", {}, element("h2", {dir: "auto"}, profile.name), element("p", {dir: "auto"}, profile.email || "پروفایل کدکس")));
   const tags = element("div", {class: "detail-status"});
-  if (profile.active) tags.append(element("span", {class: "pill"}, "Active"));
+  if (profile.active) tags.append(element("span", {class: "pill"}, "فعال"));
   if (profile.plan) tags.append(element("span", {class: "pill"}, profile.plan));
 
-  const check = element("button", {type: "button", class: "text-button", "data-action": "quota"}, "Check now");
+  const check = element("button", {type: "button", class: "text-button", "data-action": "quota"}, "بررسی سهمیه");
   check.disabled = state.pending.has(profile.name) || state.refreshing;
-  const quota = element("div", {class: "quota-section"}, element("div", {class: "quota-title"}, "Usage limits", check));
+  const quota = element("div", {class: "quota-section"}, element("div", {class: "quota-title"}, "سهمیه‌ها", check));
   const result = state.quota.get(profile.name);
   if (state.pending.has(profile.name)) {
-    quota.append(element("p", {class: "quota-note", role: "status"}, "Checking limits…"));
+    quota.append(element("p", {class: "quota-note", role: "status"}, "در حال بررسی سهمیه…"));
   } else if (result?.error) {
     quota.append(element("p", {class: "quota-note"}, result.error));
   } else {
-    quota.append(quotaWindow("5-hour capacity", result?.five_hour), quotaWindow("Weekly capacity", result?.weekly));
+    quota.append(quotaWindow("سهمیهٔ ۵ ساعته", result?.five_hour), quotaWindow("سهمیهٔ هفتگی", result?.weekly));
     if (result?.credits !== null && result?.credits !== undefined) {
-      quota.append(element("div", {class: "quota-line"}, "Reset credits", element("strong", {}, String(result.credits))));
+      quota.append(element("div", {class: "quota-line"}, "اعتبار بازنشانی", element("strong", {}, numberFormat.format(result.credits))));
     }
   }
 
-  const switchButton = button(profile.active ? "Active profile" : "Switch to profile", "switch", "primary");
+  const switchButton = button(profile.active ? "پروفایل فعال" : "فعال کردن پروفایل", "switch", "primary");
   switchButton.disabled = profile.active;
   const actions = element("div", {class: "detail-actions"}, switchButton,
-    button("Export ZIP", "export"), button("Remove", "remove"));
-  detail.replaceChildren(element("p", {class: "detail-kicker"}, "Profile details"), identity, tags, quota, actions);
+    button("خروجی ZIP", "export"), button("حذف", "remove"));
+  detail.replaceChildren(element("p", {class: "detail-kicker"}, "جزئیات پروفایل"), identity, tags, quota, actions);
 }
 
 function render() {
-  byId("profile-count").textContent = state.profiles.length;
-  byId("active-name").textContent = state.active?.name || (state.active ? "Unsaved profile" : "No active session");
+  byId("profile-count").textContent = numberFormat.format(state.profiles.length);
+  byId("active-name").textContent = state.active?.name || (state.active ? "حساب ذخیره‌نشده" : "حساب فعالی وجود نداره");
   byId("active-description").textContent = state.active
-    ? [state.active.email, state.active.plan].filter(Boolean).join(" · ") || "Signed in on this device"
-    : "Sign in to Codex to save your active account.";
+    ? [state.active.email, state.active.plan].filter(Boolean).join(" · ") || "در این دستگاه وارد شدی"
+    : "برای ذخیرهٔ حساب فعال، در کدکس وارد شو.";
   byId("sign-out").hidden = !state.active;
   document.querySelector('[data-action="save"]').disabled = !state.active;
   byId("export-all").disabled = !state.profiles.length;
@@ -189,20 +197,20 @@ async function checkQuota(name) {
 async function refreshLimits() {
   if (state.refreshing) return;
   state.refreshing = true;
-  byId("refresh").textContent = "Refreshing…";
+  byId("refresh").textContent = "در حال بررسی…";
   render();
   try {
     for (const profile of state.profiles) await checkQuota(profile.name);
   } finally {
     state.refreshing = false;
-    byId("refresh").textContent = "↻ Refresh limits";
+    byId("refresh").textContent = "↻ به‌روزرسانی سهمیه‌ها";
     render();
   }
 }
 
 function nameField(value = "") {
-  const input = element("input", {name: "name", maxlength: "40", required: "", autocomplete: "off",
-    placeholder: "e.g. personal", pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]{0,39}"});
+  const input = element("input", {name: "name", dir: "ltr", maxlength: "40", required: "", autocomplete: "off",
+    placeholder: "مثلاً personal", pattern: "[A-Za-z0-9][A-Za-z0-9_\\-]{0,39}"});
   input.value = value;
   return input;
 }
@@ -219,12 +227,12 @@ function setDialogError(message = "") {
 function openDialog(action) {
   const name = state.selected;
   const settings = {
-    save: ["Save active profile", "Store this device’s current Codex sign-in in your local library.", "Save profile"],
-    import: ["Import profiles", "Choose a ZIP exported from Codex Accounts.", "Import ZIP"],
-    switch: [`Switch to ${name}?`, "Save your work first. Codex clients and VS Code may close during the switch.", "Switch profile"],
-    remove: [`Remove ${name}?`, "A recovery copy will be kept locally. Your current Codex sign-in stays active.", "Remove profile"],
-    "sign-out": ["Sign out locally?", "Save your work first. Codex clients and VS Code may close. Your saved profiles remain available.", "Sign out"],
-    terminal: ["Terminal mode", "Run this command from the Codex Accounts folder.", "Copy command"],
+    save: ["ذخیرهٔ پروفایل فعال", "حساب فعال کدکس رو روی همین دستگاه ذخیره کن.", "ذخیرهٔ پروفایل"],
+    import: ["وارد کردن پروفایل‌ها", "فایل ZIP خروجی برنامه رو انتخاب کن.", "وارد کردن ZIP"],
+    switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهات رو ذخیره کن. برنامه‌های کدکس و VS Code ممکنه موقع تعویض حساب بسته بشن.", "تعویض حساب"],
+    remove: [`پروفایل «${name}» حذف بشه؟`, "یک نسخه برای بازیابی روی دستگاه می‌مونه. حساب فعال کدکس به کارش ادامه می‌ده.", "حذف پروفایل"],
+    "sign-out": ["از حساب فعال روی این دستگاه خارج می‌شی؟", "اول کارهات رو ذخیره کن. ممکنه برنامه‌های کدکس و VS Code بسته بشن. پروفایل‌های ذخیره‌شده همچنان در دسترس هستن.", "خروج از حساب"],
+    terminal: ["حالت ترمینال", "این دستور رو از پوشهٔ برنامه اجرا کن.", "کپی دستور"],
   };
   const [title, description, submit] = settings[action];
   state.action = {type: action, name};
@@ -235,21 +243,21 @@ function openDialog(action) {
   const fields = byId("dialog-fields");
   fields.replaceChildren();
   setDialogError();
-  if (action === "save") fields.append(field("Profile name", nameField(state.active?.name || "")));
+  if (action === "save") fields.append(field("نام پروفایل", nameField(state.active?.name || "")));
   if (action === "import") {
     const type = element("select", {name: "package_type"},
-      element("option", {value: "single"}, "Single profile"), element("option", {value: "group"}, "All profiles"));
-    const label = field("Profile name", nameField());
+      element("option", {value: "single"}, "تک‌پروفایل"), element("option", {value: "group"}, "چند پروفایل"));
+    const label = field("نام پروفایل", nameField());
     const input = label.querySelector("input");
     type.addEventListener("change", () => {
       label.hidden = type.value === "group";
       input.disabled = label.hidden;
     });
-    fields.append(field("ZIP type", type),
-      field("Package", element("input", {name: "package", type: "file", accept: ".zip,application/zip", required: ""})),
+    fields.append(field("نوع فایل ZIP", type),
+      field("فایل ZIP", element("input", {name: "package", type: "file", accept: ".zip,application/zip", required: ""})),
       label);
   }
-  if (action === "terminal") fields.append(element("code", {}, terminalCommand));
+  if (action === "terminal") fields.append(element("code", {dir: "ltr"}, terminalCommand));
   dialog.showModal();
   (fields.querySelector("input, select") || dialog.querySelector(".dialog-actions [data-action]")).focus();
 }
@@ -264,7 +272,7 @@ async function download(name = "") {
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 60_000);
-    notice("ZIP downloaded. Keep it private.");
+    notice("فایل ZIP دانلود شد. اون رو خصوصی نگه دار.");
   } catch (error) {
     notice(error.message, true);
   }
@@ -284,16 +292,23 @@ byId("action-form").addEventListener("submit", async (event) => {
   dialogBusy(true);
   try {
     if (type === "terminal") {
-      await navigator.clipboard.writeText(terminalCommand);
+      try {
+        await navigator.clipboard.writeText(terminalCommand);
+      } catch {
+        throw new Error("کپی خودکار ممکن نشد. دستور رو انتخاب و کپی کن.");
+      }
       dialog.close();
-      notice("Terminal command copied.");
+      notice("دستور ترمینال کپی شد.");
       return;
     }
     let result;
     if (type === "import") {
       const file = fields.get("package");
-      if (file.size > 32 * 1024 * 1024) throw new Error("Choose a ZIP smaller than 32 MB.");
-      const label = fields.get("package_type") === "single" ? fields.get("name").trim().toLowerCase() : "";
+      if (!file?.size) throw new Error("یک فایل ZIP انتخاب کن.");
+      if (file.size > 32 * 1024 * 1024) throw new Error("یک فایل ZIP کوچک‌تر از ۳۲ مگابایت انتخاب کن.");
+      const singleProfile = fields.get("package_type") === "single";
+      const label = singleProfile ? fields.get("name").trim().toLowerCase() : "";
+      if (singleProfile && !label) throw new Error("نام پروفایل رو وارد کن.");
       result = await request("import", {body: file, type: "application/zip", headers: {"X-Profile-Name": label}});
       state.quota.clear();
     } else {
@@ -302,7 +317,7 @@ byId("action-form").addEventListener("submit", async (event) => {
       if (type === "remove") state.quota.delete(name);
     }
     dialog.close();
-    notice(result.message);
+    notice(type === "import" ? `${numberFormat.format(result.imported)} پروفایل وارد شد.` : result.message);
     await loadDashboard(type === "save" ? fields.get("name").trim().toLowerCase() : undefined);
   } catch (error) {
     if (dialog.open) setDialogError(error.message);

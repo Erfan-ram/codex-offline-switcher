@@ -8,6 +8,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 import tempfile
 from threading import Lock, Thread
 import webbrowser
@@ -22,6 +23,45 @@ ASSETS = {
     "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
 }
 MAX_UPLOAD = 32 * 1024 * 1024
+ACTION_ERRORS = {
+    "/api/dashboard": "بارگیری پروفایل‌ها از دیتابیس ممکن نشد.",
+    "/api/export": "ساخت فایل خروجی ممکن نشد.",
+    "/api/import": "فایل ZIP خوانده نشد. نوع فایل و سالم بودنش رو بررسی کن.",
+    "/api/quota": "سهمیهٔ این پروفایل قابل دریافت نیست.",
+    "/api/remove": "حذف پروفایل ممکن نشد.",
+    "/api/save": "ذخیرهٔ حساب فعال ممکن نشد.",
+    "/api/sign-out": "خروج از حساب ممکن نشد.",
+    "/api/switch": "تعویض حساب ممکن نشد.",
+}
+PROFILE_ERRORS = {
+    "Use 1–40 ASCII": "نام پروفایل باید ۱ تا ۴۰ کاراکتر انگلیسی باشه و با حرف یا عدد شروع بشه. خط تیره و زیرخط هم مجازن.",
+    "That profile name belongs": "این نام قبلاً برای حساب دیگه‌ای استفاده شده.",
+    "This account is already saved as ": "این حساب قبلاً با نام «{name}» ذخیره شده. همون نام رو وارد کن.",
+    "No active auth.json": "اول در کدکس وارد حساب شو.",
+    "No usable ChatGPT account credential": "اطلاعات ورود کدکس معتبر نیست.",
+    "The configured credential store": "ذخیره‌سازی اطلاعات ورود کدکس باید روی فایل تنظیم شده باشه.",
+    "Unknown profile": "این پروفایل پیدا نشد.",
+    "That profile is no longer saved": "این پروفایل دیگه ذخیره نیست.",
+    "Package SHA-256 does not match": "صحت اطلاعات ورود داخل فایل ZIP تأیید نشد.",
+    "Close ": "کدکس، ChatGPT و VS Code رو ببند و دوباره تلاش کن.",
+}
+
+
+class DashboardError(ValueError):
+    """Error with a localized user-facing message."""
+
+
+def localized_error(error, path):
+    if isinstance(error, DashboardError):
+        return str(error)
+    reason = str(error)
+    for prefix, message in PROFILE_ERRORS.items():
+        if reason.startswith(prefix):
+            return message.format(name=reason.removeprefix(prefix).partition(". Use that name")[0])
+    print(f"{path}: {reason}", file=sys.stderr)
+    if reason.startswith("Could not migrate profile"):
+        return "انتقال پروفایل‌های قبلی به دیتابیس ممکن نشد. جزئیات در ترمینال ثبت شد."
+    return ACTION_ERRORS.get(path, "انجام درخواست ممکن نشد.")
 
 
 def active_credentials():
@@ -56,10 +96,12 @@ def dashboard():
 def quota_for(name):
     fingerprint = accounts.profile_ids().get(name)
     if fingerprint is None:
-        raise ValueError("This profile is no longer saved.")
+        raise DashboardError("این پروفایل دیگه ذخیره نیست.")
     quota = accounts.account_quota(name, fingerprint, active_credentials())
     if "error" in quota:
-        return quota
+        if quota["error"] == "Sign in again to check quota.":
+            return {"error": "برای بررسی سهمیه، دوباره وارد این حساب شو."}
+        return {"error": "سهمیهٔ این حساب در دسترس نیست."}
     result = {"credits": quota["credits"]}
     for key in ("five_hour", "weekly"):
         window = quota[key] or {}
@@ -119,7 +161,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if post:
             allowed = allowed and self.headers.get("Origin") == self.server.origin
         if not allowed:
-            self.send_json({"error": "Open the dashboard from the local URL printed by Codex Accounts."},
+            self.send_json({"error": "داشبورد رو از نشانی محلی که در ترمینال نمایش داده شده باز کن."},
                            HTTPStatus.FORBIDDEN)
         return allowed
 
@@ -137,19 +179,19 @@ class DashboardHandler(BaseHTTPRequestHandler):
             try:
                 self.send_json(dashboard())
             except (OSError, ValueError) as error:
-                self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+                self.send_json({"error": localized_error(error, self.path)}, HTTPStatus.BAD_REQUEST)
         else:
-            self.send_json({"error": "Page not found."}, HTTPStatus.NOT_FOUND)
+            self.send_json({"error": "صفحه پیدا نشد."}, HTTPStatus.NOT_FOUND)
 
     def request_body(self, content_type, limit):
         if self.headers.get_content_type() != content_type:
-            raise ValueError("The request uses an unexpected file or data format.")
+            raise DashboardError("فرمت فایل یا دادهٔ ارسالی معتبر نیست.")
         size = int(self.headers.get("Content-Length", 0))
         if not 0 < size <= limit:
-            raise ValueError(f"Request size must be between 1 and {limit:,} bytes.")
+            raise DashboardError("حجم دادهٔ ارسالی خارج از محدودهٔ مجازه.")
         data = self.rfile.read(size)
         if len(data) != size:
-            raise ValueError("The request was incomplete. Try again.")
+            raise DashboardError("درخواست ناقص دریافت شد. دوباره تلاش کن.")
         return data
 
     def do_POST(self):
@@ -164,7 +206,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             else:
                 body = json.loads(self.request_body("application/json", 4096))
                 if not isinstance(body, dict) or not isinstance(body.get("name", ""), str):
-                    raise ValueError("Enter a valid profile name.")
+                    raise DashboardError("نام معتبر برای پروفایل وارد کن.")
                 name = body.get("name", "")
                 if self.path == "/api/quota":
                     result = quota_for(name)
@@ -178,19 +220,22 @@ class DashboardHandler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             return
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            self.send_json({"error": str(error)}, HTTPStatus.BAD_REQUEST)
+            self.send_json({"error": localized_error(error, self.path)}, HTTPStatus.BAD_REQUEST)
 
     def apply_action(self, name):
         if self.path == "/api/save":
             label = accounts.save_profile(name, accounts.read_active()[1])
-            return {"message": f"Saved {label}."}
+            return {"message": f"پروفایل «{label}» ذخیره شد."}
         if self.path == "/api/switch":
-            return {"message": accounts.change_account(name, print, confirm=False)}
+            accounts.change_account(name, print, confirm=False)
+            return {"message": f"پروفایل «{name}» فعاله. حالا می‌تونی کدکس رو دوباره باز کنی."}
         if self.path == "/api/remove":
-            return {"message": accounts.remove_profile(name, confirm=False)}
+            accounts.remove_profile(name, confirm=False)
+            return {"message": f"پروفایل «{name}» حذف شد. نسخهٔ بازیابی در پوشهٔ removed-profiles ذخیره شد."}
         if self.path == "/api/sign-out":
-            return {"message": accounts.change_account(None, print, confirm=False)}
-        raise ValueError("Unknown account action.")
+            accounts.change_account(None, print, confirm=False)
+            return {"message": "حساب فعالی روی این دستگاه باقی نمونده."}
+        raise DashboardError("درخواست معتبر نیست.")
 
     def import_package(self, contents, name):
         with tempfile.TemporaryDirectory(prefix="codex-import-") as directory:
@@ -200,7 +245,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 saved = [accounts.save_profile(name, accounts.read_package(path))]
             else:
                 saved = accounts.import_all(path)
-        return {"message": f"Imported {len(saved)} profile{'s' if len(saved) != 1 else ''}."}
+        return {"imported": len(saved)}
 
     def download_package(self, name):
         with tempfile.TemporaryDirectory(prefix="codex-export-") as directory:

@@ -1,11 +1,11 @@
 <!doctype html>
-<html lang="en">
+<html lang="fa" dir="rtl">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="codex-token" content="__CODEX_TOKEN__">
   <meta name="color-scheme" content="dark">
-  <title>Codex Accounts</title>
+  <title>حساب‌های کدکس</title>
   <link rel="stylesheet" href="/dashboard.css">
   <script defer src="/dashboard.js"></script>
 </head>
@@ -13,22 +13,22 @@
   <aside class="sidebar">
     <a class="brand" href="/">
       <span class="brand-icon" aria-hidden="true">›_</span>
-      <span>Codex <strong>Accounts</strong></span>
+      <span>حساب‌های <strong>کدکس</strong></span>
     </a>
-    <nav aria-label="Workspace">
-      <button class="nav-button" data-view="accounts" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span> Accounts</button>
-      <button class="nav-button" data-view="transfer"><span class="nav-icon" aria-hidden="true">⇄</span> Backup &amp; transfer</button>
+    <nav aria-label="منوی اصلی">
+      <button class="nav-button" data-view="accounts" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span> حساب‌ها</button>
+      <button class="nav-button" data-view="transfer"><span class="nav-icon" aria-hidden="true">⇄</span> پشتیبان‌گیری و انتقال</button>
     </nav>
     <div class="sidebar-footer">
-      <button class="nav-button" data-action="terminal"><span class="nav-icon terminal-icon" aria-hidden="true">›_</span> Terminal mode</button>
-      <div class="local-status"><span></span> Running locally</div>
+      <button class="nav-button" data-action="terminal"><span class="nav-icon terminal-icon" aria-hidden="true">›_</span> حالت ترمینال</button>
+      <div class="local-status"><span></span> در حال اجرا روی این دستگاه</div>
     </div>
   </aside>
 
   <main>
     <header class="topbar">
-      <span class="topbar-title">Workspace <span>/</span> <strong id="breadcrumb">Accounts</strong></span>
-      <button class="button primary" data-action="save"><span aria-hidden="true">+</span> Save active</button>
+      <span class="topbar-title">فضای کار <span>/</span> <strong id="breadcrumb">حساب‌ها</strong></span>
+      <button class="button primary" data-action="save"><span aria-hidden="true">+</span> ذخیرهٔ حساب فعال</button>
     </header>
 
     <div class="workspace">
@@ -37,79 +37,79 @@
       <section id="accounts-view" aria-labelledby="accounts-title">
         <div class="heading">
           <div>
-            <h1 id="accounts-title">Accounts</h1>
-            <p>Switch between Codex profiles and keep track of your usage.</p>
+            <h1 id="accounts-title">حساب‌ها</h1>
+            <p>بین حساب‌های کدکس جابه‌جا شو و سهمیهٔ هر حساب رو ببین.</p>
           </div>
-          <button class="button secondary" id="refresh" data-action="refresh"><span aria-hidden="true">↻</span> Refresh limits</button>
+          <button class="button secondary" id="refresh" data-action="refresh"><span aria-hidden="true">↻</span> به‌روزرسانی سهمیه‌ها</button>
         </div>
 
         <div class="overview">
           <article class="active-card">
             <div class="orb" aria-hidden="true"><div></div><div></div><div></div><div></div></div>
             <div class="active-card-content">
-              <div class="active-label"><span></span> CURRENT SESSION</div>
-              <h2 id="active-name">Loading…</h2>
-              <p id="active-description"></p>
-              <button class="button compact" id="sign-out" data-action="sign-out" hidden>Sign out locally</button>
+              <div class="active-label"><span></span> حساب فعال</div>
+              <h2 id="active-name" dir="auto">در حال بارگیری…</h2>
+              <p id="active-description" dir="auto"></p>
+              <button class="button compact" id="sign-out" data-action="sign-out" hidden>خروج از حساب روی این دستگاه</button>
             </div>
           </article>
           <div class="summary-card">
             <span class="summary-icon" aria-hidden="true">▦</span>
-            <div><p>Saved profiles</p><strong id="profile-count">—</strong></div>
-            <button class="text-button" data-view="transfer">Backup &amp; transfer</button>
+            <div><p>پروفایل‌های ذخیره‌شده</p><strong id="profile-count">—</strong></div>
+            <button class="text-button" data-view="transfer">پشتیبان‌گیری و انتقال</button>
           </div>
         </div>
 
         <div class="account-grid">
           <section class="panel profiles" aria-labelledby="profiles-title">
             <div class="panel-header">
-              <h2 id="profiles-title">Saved profiles</h2>
-              <label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="Search profiles" aria-label="Search profiles"></label>
+              <h2 id="profiles-title">پروفایل‌های ذخیره‌شده</h2>
+              <label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="جست‌وجوی پروفایل‌ها" aria-label="جست‌وجوی پروفایل‌ها"></label>
             </div>
             <div id="profile-list"></div>
           </section>
-          <section id="detail" class="panel detail" aria-label="Profile details"></section>
+          <section id="detail" class="panel detail" aria-label="جزئیات پروفایل"></section>
         </div>
       </section>
 
       <section id="transfer-view" aria-labelledby="transfer-title" hidden>
         <div class="heading">
           <div>
-            <h1 id="transfer-title">Backup &amp; transfer</h1>
-            <p>Move profiles between devices or keep a local backup.</p>
+            <h1 id="transfer-title">پشتیبان‌گیری و انتقال</h1>
+            <p>از پروفایل‌ها نسخهٔ پشتیبان بگیر یا به دستگاه دیگه منتقلشون کن.</p>
           </div>
         </div>
         <div class="transfer-grid">
           <article class="panel transfer-card">
             <span class="summary-icon" aria-hidden="true">↓</span>
-            <h2>Export all profiles</h2>
-            <p>Download a ZIP containing all saved profiles.</p>
-            <button class="button primary" id="export-all" data-action="export-all">Download ZIP</button>
+            <h2>خروجی همهٔ پروفایل‌ها</h2>
+            <p>همهٔ پروفایل‌های ذخیره‌شده رو در یک فایل ZIP دانلود کن.</p>
+            <button class="button primary" id="export-all" data-action="export-all">دانلود ZIP</button>
           </article>
           <article class="panel transfer-card">
             <span class="summary-icon" aria-hidden="true">↑</span>
-            <h2>Import profiles</h2>
-            <p>Restore an account or a group of accounts from a Switcher ZIP.</p>
-            <button class="button secondary" data-action="import">Choose ZIP</button>
+            <h2>وارد کردن پروفایل‌ها</h2>
+            <p>یک یا چند پروفایل رو از فایل ZIP برنامه بازیابی کن.</p>
+            <button class="button secondary" data-action="import">انتخاب فایل ZIP</button>
           </article>
         </div>
-        <p class="transfer-note">Exported ZIP files contain sign-in credentials. Keep them private and close Codex on the source device before using a transferred account.</p>
+        <p class="transfer-note">فایل ZIP حاوی اطلاعات ورود حساب‌هاست. فایل رو خصوصی نگه دار و قبل از فعال کردن حساب روی مقصد، کدکس رو روی دستگاه مبدأ ببند.</p>
       </section>
     </div>
   </main>
 
   <dialog id="action-dialog" aria-labelledby="dialog-title">
-    <form id="action-form">
+    <form id="action-form" novalidate>
       <div class="dialog-header">
         <h2 id="dialog-title"></h2>
-        <button type="button" class="icon-button" data-action="close-dialog" aria-label="Close dialog">×</button>
+        <button type="button" class="icon-button" data-action="close-dialog" aria-label="بستن پنجره">×</button>
       </div>
       <p id="dialog-description"></p>
       <div id="dialog-fields"></div>
       <p id="dialog-error" role="alert" hidden></p>
       <div class="dialog-actions">
-        <button class="button secondary" type="button" data-action="close-dialog">Cancel</button>
-        <button class="button primary" id="dialog-submit" type="submit">Continue</button>
+        <button class="button secondary" type="button" data-action="close-dialog">انصراف</button>
+        <button class="button primary" id="dialog-submit" type="submit">ادامه</button>
       </div>
     </form>
   </dialog>
