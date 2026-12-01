@@ -8,6 +8,7 @@ const state = {
 };
 const dialog = byId("action-dialog");
 const locale = "fa-IR";
+const quotaIntervalMs = 30_000;
 const numberFormat = new Intl.NumberFormat(locale);
 const percentFormat = new Intl.NumberFormat(locale, {style: "percent", maximumFractionDigits: 0});
 
@@ -102,8 +103,11 @@ function renderProfiles() {
     const control = element("button", {type: "button", class: "profile-button",
       "data-profile": profile.name, "aria-pressed": String(selected)}, avatar(profile.name), label);
     const quota = state.quota.get(profile.name);
-    const values = [quota?.five_hour?.remaining, quota?.weekly?.remaining].map((value) =>
-      element("td", {class: typeof value === "number" ? "value" : "value muted"}, percent(value)));
+    const values = ["five_hour", "weekly"].map((key) => {
+      const value = quota?.[key]?.remaining;
+      return element("td", {class: typeof value === "number" ? "value" : "value muted", "data-quota": key},
+        percent(value));
+    });
     rows.append(element("tr", {class: selected ? "selected" : ""}, element("td", {}, control), ...values));
   }
   table.append(rows);
@@ -128,11 +132,27 @@ function quotaWindow(label, window) {
   return info;
 }
 
+function quotaDetails(name) {
+  const result = state.quota.get(name);
+  if (!result && state.pending.has(name)) {
+    return [element("p", {class: "quota-note", role: "status"}, "در حال بررسی سهمیه…")];
+  }
+  if (result?.error) return [element("p", {class: "quota-note"}, result.error)];
+
+  const rows = [quotaWindow("سهمیهٔ ۵ ساعته", result?.five_hour), quotaWindow("سهمیهٔ هفتگی", result?.weekly)];
+  if (result?.credits !== null && result?.credits !== undefined) {
+    rows.push(element("div", {class: "quota-line"}, "اعتبار بازنشانی",
+      element("strong", {}, numberFormat.format(result.credits))));
+  }
+  return rows;
+}
+
 function renderDetails() {
   const detail = byId("detail");
   const profile = state.profiles.find((item) => item.name === state.selected);
   if (!profile) {
     detail.replaceChildren(element("p", {class: "empty-state"}, "جزئیات پروفایل انتخاب‌شده اینجا نمایش داده می‌شه."));
+    renderQuotaControls();
     return;
   }
   const identity = element("div", {class: "detail-identity"}, avatar(profile.name),
@@ -142,25 +162,38 @@ function renderDetails() {
   if (profile.plan) tags.append(element("span", {class: "pill"}, profile.plan));
 
   const check = element("button", {type: "button", class: "text-button", "data-action": "quota"}, "بررسی سهمیه");
-  check.disabled = state.pending.has(profile.name) || state.refreshing;
-  const quota = element("div", {class: "quota-section"}, element("div", {class: "quota-title"}, "سهمیه‌ها", check));
-  const result = state.quota.get(profile.name);
-  if (state.pending.has(profile.name)) {
-    quota.append(element("p", {class: "quota-note", role: "status"}, "در حال بررسی سهمیه…"));
-  } else if (result?.error) {
-    quota.append(element("p", {class: "quota-note"}, result.error));
-  } else {
-    quota.append(quotaWindow("سهمیهٔ ۵ ساعته", result?.five_hour), quotaWindow("سهمیهٔ هفتگی", result?.weekly));
-    if (result?.credits !== null && result?.credits !== undefined) {
-      quota.append(element("div", {class: "quota-line"}, "اعتبار بازنشانی", element("strong", {}, numberFormat.format(result.credits))));
-    }
-  }
+  const quota = element("div", {class: "quota-section"}, element("div", {class: "quota-title"}, "سهمیه‌ها", check),
+    element("div", {class: "quota-data", id: "quota-data"}, ...quotaDetails(profile.name)));
 
   const switchButton = button(profile.active ? "پروفایل فعال" : "فعال کردن پروفایل", "switch", "primary");
   switchButton.disabled = profile.active;
   const actions = element("div", {class: "detail-actions"}, switchButton,
     button("خروجی ZIP", "export"), button("حذف", "remove"));
   detail.replaceChildren(element("p", {class: "detail-kicker"}, "جزئیات پروفایل"), identity, tags, quota, actions);
+  renderQuotaControls();
+}
+
+function renderQuotaControls() {
+  const refresh = byId("refresh");
+  refresh.disabled = state.refreshing || state.pending.size > 0 || !state.profiles.length;
+  const label = state.refreshing ? "در حال بررسی…" : "↻ به‌روزرسانی سهمیه‌ها";
+  if (refresh.textContent.trim() !== label) refresh.textContent = label;
+  const check = document.querySelector('[data-action="quota"]');
+  if (check) check.disabled = state.refreshing || state.pending.has(state.selected);
+}
+
+function renderQuota(name) {
+  for (const row of byId("profile-list").querySelectorAll("tbody tr")) {
+    if (row.querySelector("[data-profile]").dataset.profile !== name) continue;
+    for (const cell of row.querySelectorAll("[data-quota]")) {
+      const value = state.quota.get(name)?.[cell.dataset.quota]?.remaining;
+      cell.textContent = percent(value);
+      cell.classList.toggle("muted", typeof value !== "number");
+    }
+    break;
+  }
+  if (name === state.selected) byId("quota-data")?.replaceChildren(...quotaDetails(name));
+  renderQuotaControls();
 }
 
 function render() {
@@ -172,37 +205,37 @@ function render() {
   byId("sign-out").hidden = !state.active;
   document.querySelector('[data-action="save"]').disabled = !state.active;
   byId("export-all").disabled = !state.profiles.length;
-  byId("refresh").disabled = state.refreshing || !state.profiles.length;
   renderProfiles();
   renderDetails();
 }
 
 async function checkQuota(name) {
-  if (state.pending.has(name)) return;
+  if (state.busy || state.pending.has(name)) return;
+  const profile = state.profiles.find((item) => item.name === name);
+  if (!profile) return;
   state.pending.add(name);
-  renderDetails();
+  renderQuota(name);
+  let result;
   try {
-    state.quota.set(name, await request("quota", {body: {name}}));
+    result = await request("quota", {body: {name}});
   } catch (error) {
-    state.quota.set(name, {error: error.message});
+    result = {error: error.message};
   } finally {
     state.pending.delete(name);
-    renderProfiles();
-    renderDetails();
   }
+  if (!state.busy && state.profiles.includes(profile)) state.quota.set(name, result);
+  renderQuota(name);
 }
 
 async function refreshLimits() {
-  if (state.refreshing) return;
+  if (state.busy || state.refreshing || state.pending.size || !state.profiles.length) return;
   state.refreshing = true;
-  byId("refresh").textContent = "در حال بررسی…";
-  render();
+  renderQuotaControls();
   try {
     for (const profile of state.profiles) await checkQuota(profile.name);
   } finally {
     state.refreshing = false;
-    byId("refresh").textContent = "↻ به‌روزرسانی سهمیه‌ها";
-    render();
+    renderQuotaControls();
   }
 }
 
@@ -352,4 +385,7 @@ document.addEventListener("click", async (event) => {
 });
 
 render();
-loadDashboard().catch((error) => notice(error.message, true));
+loadDashboard().then(() => {
+  refreshLimits();
+  setInterval(refreshLimits, quotaIntervalMs);
+}).catch((error) => notice(error.message, true));

@@ -156,6 +156,7 @@ tr:last-child td:last-child { border-end-end-radius: 13px; }
 .detail-actions { display: flex; flex-wrap: wrap; gap: 7px; padding-top: 16px; border-top: 1px solid var(--border); margin-top: 18px; }
 .detail-actions .button { font-size: .84rem; padding: 7px 9px; min-height: 35px; }
 .quota-section { display: grid; gap: 13px; margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--border); }
+.quota-data { display: grid; gap: 13px; }
 .quota-title, .quota-line { display: flex; align-items: center; justify-content: space-between; gap: 9px; font-size: .86rem; }
 .quota-title { font-weight: 670; }
 .quota-title .text-button { padding: 0; font-size: .82rem; }
