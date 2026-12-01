@@ -5,6 +5,8 @@ identity.sha256
 profiles/
 removed-profiles/
 settings.json
+accounts.sqlite3
+accounts.sqlite3-*
 backups/
 exports/
 codex-auth-export-*/
