@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+from contextlib import contextmanager
 import csv
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -13,6 +14,7 @@ import platform
 import re
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -241,82 +243,154 @@ def read_group(path):
 
 
 def import_all(path):
-    records = read_group(path)  # Verify every checksum before saving any account.
-    existing = profile_ids()
-    plan = []
-    reserved = {"logout", "quota", "con", "prn", "aux", "nul"}
-    for name, data in records.items():
-        fingerprint = identity(data)
-        label = next((label for label, value in existing.items() if value == fingerprint), None)
-        if label is None:
-            base = name
-            label = base
-            suffix = 1
-            while (label in existing or label in reserved or re.fullmatch(r"(?:com|lpt)[0-9]", label)
-                   or (store_path() / "profiles" / label).exists()):
-                label = f"{base[:30]}-{suffix}"
-                suffix += 1
-        existing[label] = fingerprint
-        plan.append((label, data))
+    records = read_group(path)
     saved = []
-    for label, data in plan:
-        try:
-            saved.append(save_profile(label, data))
-        except (OSError, ValueError) as error:
-            raise ValueError(f"Saved {len(saved)}/{len(plan)} profiles; import stopped at {label}. "
-                             "Retrying will update accounts already imported.") from error
+    with account_database(write=True) as db:
+        existing = dict(db.execute("SELECT name, fingerprint FROM profiles"))
+        for name, data in records.items():
+            fingerprint = identity(data)
+            label = next((label for label, value in existing.items() if value == fingerprint), None)
+            if label is None:
+                label = name
+                suffix = 1
+                while label in existing or not valid_profile_name(label):
+                    label = f"{name[:30]}-{suffix}"
+                    suffix += 1
+            save_profile_record(db, label, data)
+            existing[label] = fingerprint
+            saved.append(label)
     return saved
 
 
+@contextmanager
+def account_database(*, write=False):
+    root = store_path()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = root / "accounts.sqlite3"
+    try:
+        write_private(path, b"")
+    except FileExistsError:
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("The accounts database must be a regular file.") from None
+    if os.name != "nt":
+        path.chmod(0o600)
+
+    db = None
+    try:
+        db = sqlite3.connect(path, timeout=10)
+        db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA secure_delete = ON")
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if write or version == 0:
+            db.execute("BEGIN IMMEDIATE")
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+        with db:
+            if version == 0:
+                migrate_profiles(db, root / "profiles")
+            elif version != 1:
+                raise ValueError("This version of Codex Accounts cannot open the accounts database.")
+            yield db
+    except sqlite3.Error as error:
+        raise ValueError(f"Accounts database error: {error}") from None
+    finally:
+        if db is not None:
+            db.close()
+
+
+def migrate_profiles(db, root):
+    db.execute("""
+        CREATE TABLE profiles (
+            name TEXT PRIMARY KEY NOT NULL,
+            fingerprint TEXT NOT NULL UNIQUE
+        )
+    """)
+    db.execute("""
+        CREATE TABLE snapshots (
+            id INTEGER PRIMARY KEY,
+            profile TEXT NOT NULL REFERENCES profiles(name) ON DELETE CASCADE,
+            stamp TEXT NOT NULL,
+            auth BLOB NOT NULL,
+            checksum TEXT NOT NULL,
+            UNIQUE (profile, stamp)
+        )
+    """)
+    db.execute("CREATE INDEX snapshots_latest ON snapshots(profile, id DESC)")
+    for path in sorted(root.glob("*/identity.sha256")):
+        name = path.parent.name
+        folder = path.parent / "snapshots"
+        if name.startswith(".") or not folder.is_dir():
+            continue
+        try:
+            fingerprint = path.read_text(encoding="ascii").strip().upper()
+            db.execute("INSERT INTO profiles VALUES (?, ?)", (name, fingerprint))
+            for snapshot in sorted(folder.iterdir()):
+                if snapshot.is_dir() and re.fullmatch(r"\d{8}T\d{9}Z-[a-f0-9]{32}", snapshot.name):
+                    data = read_package(snapshot)
+                    if identity(data) != fingerprint:
+                        raise ValueError("Saved authentication belongs to a different account.")
+                    insert_snapshot(db, name, snapshot.name, data)
+        except (OSError, ValueError, sqlite3.IntegrityError) as error:
+            raise ValueError(f"Could not migrate profile '{name}' from {root}: {error}") from None
+    db.execute("PRAGMA user_version = 1")
+
+
 def profile_ids():
-    root = store_path() / "profiles"
-    return {path.parent.name: path.read_text(encoding="ascii").strip().upper()
-            for path in root.glob("*/identity.sha256")
-            if not path.parent.name.startswith(".") and (path.parent / "snapshots").is_dir()}
+    with account_database() as db:
+        return dict(db.execute("SELECT name, fingerprint FROM profiles"))
 
 
-def save_profile(name, data):
-    name = name.strip().lower()
+def valid_profile_name(name):
     reserved = {"logout", "quota", "con", "prn", "aux", "nul"}
-    if (not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", name) or name in reserved
-            or re.fullmatch(r"(?:com|lpt)[0-9]", name)):
+    return (re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,39}", name) is not None
+            and name not in reserved and re.fullmatch(r"(?:com|lpt)[0-9]", name) is None)
+
+
+def insert_snapshot(db, name, stamp, data):
+    db.execute("INSERT INTO snapshots (profile, stamp, auth, checksum) VALUES (?, ?, ?, ?)",
+               (name, stamp, data, hashlib.sha256(data).hexdigest()))
+
+
+def save_profile_record(db, name, data):
+    if not valid_profile_name(name):
         raise ValueError("Use 1–40 ASCII letters, digits, underscores or hyphens, starting with a letter or digit.")
     fingerprint = identity(data)
-    existing = profile_ids()
+    existing = dict(db.execute("SELECT name, fingerprint FROM profiles WHERE name = ? OR fingerprint = ?",
+                               (name, fingerprint)))
     if name in existing and existing[name] != fingerprint:
         raise ValueError("That profile name belongs to a different account.")
     duplicate = next((label for label, value in existing.items() if value == fingerprint and label != name), None)
     if duplicate:
         raise ValueError(f"This account is already saved as {duplicate}. Use that name to update it.")
 
-    root = store_path() / "profiles"
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")[:-3] + "Z-" + uuid.uuid4().hex
-    if name in existing:
-        publish(root / name / "snapshots", stamp, lambda stage: write_files(stage, data))
-    else:
-        def write(stage):
-            write_private(stage / "identity.sha256", fingerprint.encode("ascii"))
-            snapshot = stage / "snapshots" / stamp
-            snapshot.mkdir(parents=True, mode=0o700)
-            write_files(snapshot, data)
+    if name not in existing:
+        db.execute("INSERT INTO profiles VALUES (?, ?)", (name, fingerprint))
+    insert_snapshot(db, name, stamp, data)
 
-        publish(root, name, write)
+
+def save_profile(name, data):
+    name = name.strip().lower()
+    with account_database(write=True) as db:
+        save_profile_record(db, name, data)
     return name
 
 
-
 def read_saved(name):
-    saved = profile_ids()
-    if name not in saved:
+    with account_database() as db:
+        result = db.execute("""
+            SELECT profiles.fingerprint, snapshots.auth, snapshots.checksum
+            FROM profiles LEFT JOIN snapshots ON snapshots.profile = profiles.name
+            WHERE profiles.name = ?
+            ORDER BY snapshots.id DESC LIMIT 1
+        """, (name,)).fetchone()
+    if result is None:
         raise ValueError("Unknown profile.")
-    folder = store_path() / "profiles" / name / "snapshots"
-    latest = max((entry for entry in folder.iterdir()
-                  if entry.is_dir() and re.fullmatch(r"\d{8}T\d{9}Z-[a-f0-9]{32}", entry.name)),
-                 default=None)
-    if latest is None:
+    fingerprint, data, checksum = result
+    if data is None:
         raise ValueError("No saved authentication.")
-    data = read_package(latest)
-    if identity(data) != saved[name]:
+    if hashlib.sha256(data).hexdigest() != checksum:
+        raise ValueError("Saved SHA-256 does not match the account credentials.")
+    if identity(data) != fingerprint:
         raise ValueError("Saved authentication belongs to a different account.")
     return data
 
@@ -826,13 +900,27 @@ def select_profile(action, redraw):
 def remove_profile(name):
     if input(f"Remove '{name}' from the saved profiles? [y/N] ").strip().lower() != "y":
         return "Removal cancelled."
-    if name not in profile_ids():
-        raise ValueError("That profile is no longer saved.")
-    store = store_path()
-    archive = store / "removed-profiles"
-    archive.mkdir(mode=0o700, exist_ok=True)
-    source = store / "profiles" / name
-    source.rename(archive / f"{name}-{uuid.uuid4().hex[:12]}")
+    with account_database(write=True) as db:
+        row = db.execute("SELECT fingerprint FROM profiles WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            raise ValueError("That profile is no longer saved.")
+        fingerprint, = row
+
+        def write_archive(stage):
+            write_private(stage / "identity.sha256", fingerprint.encode("ascii"))
+            snapshots = stage / "snapshots"
+            snapshots.mkdir(mode=0o700)
+            for stamp, data, checksum in db.execute(
+                "SELECT stamp, auth, checksum FROM snapshots WHERE profile = ? ORDER BY id", (name,)
+            ):
+                if hashlib.sha256(data).hexdigest() != checksum or identity(data) != fingerprint:
+                    raise ValueError("Cannot archive a profile with invalid saved authentication.")
+                snapshot = snapshots / stamp
+                snapshot.mkdir(mode=0o700)
+                write_files(snapshot, data)
+
+        archive = publish(store_path() / "removed-profiles", f"{name}-{uuid.uuid4().hex[:12]}", write_archive)
+        db.execute("DELETE FROM profiles WHERE name = ?", (name,))
     return f"Removed profile: {name}. Recoverable in {archive}"
 
 
@@ -956,12 +1044,12 @@ def menu_lines(inline_results, selected=0):
 
 
 def terminal_menu():
+    inline_results = {name: ["  Press C to check quota."] for name in sorted(profile_ids())}
     redraw = can_redraw()
     if redraw:
         print("\033[?1049h", end="", flush=True)
     status = ""
     layout = quota_layout()
-    inline_results = {name: ["  Press C to check quota."] for name in sorted(profile_ids())}
     selected = 0
 
     def notify(message):

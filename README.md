@@ -39,6 +39,12 @@ The dashboard checks saved accounts on startup and shows remaining five-hour and
 
 Letter shortcuts act immediately in an interactive terminal. Save open work before switching or signing out. Removal archives a profile in the local removed-profiles directory for recovery. A profile's removal leaves the active Codex sign-in in place.
 
+## Local account database
+
+Saved accounts and their credential snapshots are stored in `accounts.sqlite3` in the switcher's user data directory. On macOS this is `~/Library/Application Support/CodexAccountSwitcher`. On Windows it is `%LOCALAPPDATA%\CodexAccountSwitcher`, and on Linux it is `$XDG_DATA_HOME/CodexAccountSwitcher` or `~/.local/share/CodexAccountSwitcher`.
+
+The first profile operation copies existing profiles and their verified snapshots into SQLite in one transaction. The old `profiles/` directory is retained for rollback. Use the same switcher version after migration because older versions still use that directory. The database contains sign-in credentials. Keep it private and use the ZIP export when transferring accounts.
+
 ## Transfer a profile
 
 The import and export menu options use the Windows folder dialog through PowerShell, the macOS folder dialog through `osascript`, or `kdialog`/`zenity` on a Linux desktop. Import selects a ZIP file. Export creates a new ZIP under the selected destination. Older package directories are also accepted through the command-line import option or the text fallback. If a desktop picker is unavailable, enter the path at the terminal prompt.
