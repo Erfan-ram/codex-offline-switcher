@@ -6,7 +6,17 @@ A terminal tool for managing saved Codex accounts. It copies the file-backed aut
 
 ## Run
 
-Requires Python 3.11 or newer. Installations that store credentials in the OS keyring are outside the supported workflow.
+Requires Python 3.11 or newer. Keep the files from the repository together. Installations that store credentials in the OS keyring are outside the supported workflow.
+
+### Web dashboard
+
+```sh
+python3 codex_accounts.py --web
+```
+
+On Windows, use `py -3 codex_accounts.py --web`. The dashboard opens in your browser and uses the same local SQLite accounts as the terminal. Use it to switch accounts, check limits, and transfer single profiles or group ZIPs. The server listens on `127.0.0.1` on your own computer. Each user runs their own copy. Press Ctrl+C in the terminal to stop it. Add `--no-browser` to print the URL, or `--port 8765` to choose a port.
+
+### Terminal
 
 On Windows, run:
 

@@ -457,7 +457,7 @@ def assert_clients_closed():
         raise ValueError(f"Close remaining clients and retry: {names}.")
 
 
-def change_account(name, notify):
+def change_account(name, notify, *, confirm=True):
     target = read_saved(name) if name is not None else None
     location = codex_home()
     path = location / "auth.json"
@@ -466,7 +466,7 @@ def change_account(name, notify):
         raise ValueError("The active auth.json is a filesystem link.")
     if name is None and not path.exists():
         return "Already signed out."
-    if input("Save your work. Codex clients and VS Code may close. Continue [y/N]? ").strip().lower() != "y":
+    if confirm and input("Save your work. Codex clients and VS Code may close. Continue [y/N]? ").strip().lower() != "y":
         return "Cancelled."
     notify("Closing Codex clients and checking for running processes...")
     close_clients()
@@ -581,31 +581,40 @@ def quota_profiles():
         yield name, fingerprint, active
 
 
-def quota_lines(name, fingerprint, active):
-    lines = [style(name, "1;97")]
+def account_quota(name, fingerprint, active):
     try:
         data = active if active and identity(active) == fingerprint else read_saved(name)
         tokens = json.loads(data)["tokens"]
         usage = fetch_usage("usage", tokens)
         if usage.get("account_id") not in (None, tokens["account_id"]):
-            return lines + ["  Service returned a different account."]
+            return {"error": "Service returned a different account."}
         limits = usage.get("rate_limit") or {}
         windows = {row.get("limit_window_seconds"): row for row in
                    (limits.get("primary_window"), limits.get("secondary_window")) if isinstance(row, dict)}
-        lines.extend(quota_window_lines("5-hour", windows.get(18000)))
-        lines.extend(quota_window_lines("Weekly", windows.get(604800)))
         count = (usage.get("rate_limit_reset_credits") or {}).get("available_count")
         if type(count) is not int or count < 0:
             try:
                 count = fetch_usage("rate-limit-reset-credits", tokens).get("available_count")
             except (OSError, ValueError, AttributeError):
                 count = None
-        availability = f"{count} available" if type(count) is int and count >= 0 else "Availability unknown"
-        lines.append(f"  Reset credits  {style(availability, 96 if type(count) is int and count > 0 else 90)}")
+        return {"five_hour": windows.get(18000), "weekly": windows.get(604800),
+                "credits": count if type(count) is int and count >= 0 else None}
     except urllib.error.HTTPError as error:
-        lines.append("  Sign in again to check quota." if error.code == 401 else f"  Quota unavailable (HTTP {error.code}).")
+        return {"error": "Sign in again to check quota." if error.code == 401 else f"Quota unavailable (HTTP {error.code})."}
     except (OSError, ValueError, AttributeError):
-        lines.append("  Could not read account quota.")
+        return {"error": "Could not read account quota."}
+
+
+def quota_lines(name, fingerprint, active):
+    lines = [style(name, "1;97")]
+    quota = account_quota(name, fingerprint, active)
+    if "error" in quota:
+        return lines + ["  " + quota["error"]]
+    lines.extend(quota_window_lines("5-hour", quota["five_hour"]))
+    lines.extend(quota_window_lines("Weekly", quota["weekly"]))
+    count = quota["credits"]
+    availability = f"{count} available" if count is not None else "Availability unknown"
+    lines.append(f"  Reset credits  {style(availability, 96 if count else 90)}")
     return lines
 
 
@@ -784,6 +793,19 @@ def choose_folder(title, package=False):
     return path
 
 
+def credential_labels(data):
+    try:
+        token = json.loads(data)["tokens"].get("id_token", "")
+        payload = token.split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        account = claims.get("https://api.openai.com/auth") or {}
+        labels = (claims.get("email"), account.get("chatgpt_plan_type"))
+        return tuple("".join(char for char in label if char.isprintable())[:100]
+                     if isinstance(label, str) else "" for label in labels)
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        return "", ""
+
+
 def account_description(name):
     try:
         data = read_saved(name)
@@ -793,17 +815,8 @@ def account_description(name):
                 data = active
         except (OSError, ValueError):
             pass
-        token = json.loads(data)["tokens"].get("id_token", "")
-        payload = token.split(".")[1]
-        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        account = claims.get("https://api.openai.com/auth") or {}
-        # These labels come from saved claims, not a live subscription check.
-        email = claims.get("email")
-        plan = account.get("chatgpt_plan_type")
-        values = [str(value) for value in (email, plan) if isinstance(value, str)]
-        label = "  |  ".join(values)
-        return "".join(char for char in label if char.isprintable())[:100]
-    except (OSError, ValueError, KeyError, IndexError, TypeError):
+        return "  |  ".join(filter(None, credential_labels(data)))[:100]
+    except (OSError, ValueError):
         return ""
 
 
@@ -897,8 +910,8 @@ def select_profile(action, redraw):
         draw_screen([*lines, "", "Choose one of the listed numbers."], redraw)
 
 
-def remove_profile(name):
-    if input(f"Remove '{name}' from the saved profiles? [y/N] ").strip().lower() != "y":
+def remove_profile(name, *, confirm=True):
+    if confirm and input(f"Remove '{name}' from the saved profiles? [y/N] ").strip().lower() != "y":
         return "Removal cancelled."
     with account_database(write=True) as db:
         row = db.execute("SELECT fingerprint FROM profiles WHERE name = ?", (name,)).fetchone()
@@ -1161,9 +1174,15 @@ def main():
     actions.add_argument("--import-package", nargs=2, metavar=("FOLDER", "NAME"))
     actions.add_argument("--export-all", action="store_true")
     actions.add_argument("--import-all", metavar="ZIP")
+    actions.add_argument("--web", action="store_true", help="Open the local web dashboard")
+    parser.add_argument("--port", type=int, default=0, help="Local web port (default: automatic)")
+    parser.add_argument("--no-browser", action="store_true", help="Print the dashboard URL without opening it")
     arguments = parser.parse_args()
     try:
-        if arguments.export_active:
+        if arguments.web:
+            from accounts_web import run_web
+            run_web(arguments.port, open_browser=not arguments.no_browser)
+        elif arguments.export_active:
             print(export_active())
         elif arguments.add_active:
             print(save_profile(arguments.add_active, read_active()[1]))
