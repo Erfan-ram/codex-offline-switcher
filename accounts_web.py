@@ -21,6 +21,7 @@ import urllib.error
 import urllib.request
 
 import codex_accounts as accounts
+import auth_recovery
 
 
 WEB = Path(__file__).with_name("web")
@@ -38,6 +39,7 @@ ACTION_ERRORS = {
     "/api/import-preview": "پیش‌نمایش ZIP ممکن نشد. نوع فایل و صحت اطلاعاتش را بررسی کن.",
     "/api/quota": "سهمیهٔ این پروفایل قابل دریافت نیست.",
     "/api/warmup": "درخواست وارم‌آپ انجام نشد. سهمیه و اعتبار ورود حساب را بررسی کن.",
+    "/api/refresh-auth": "تازه‌سازی ورود انجام نشد؛ پروفایل حذف نشده است.",
     "/api/remove": "حذف پروفایل ممکن نشد.",
     "/api/save": "ذخیرهٔ حساب فعال ممکن نشد.",
     "/api/sign-out": "خروج از حساب ممکن نشد.",
@@ -111,7 +113,8 @@ def quota_for(name):
     quota = accounts.account_quota(name, fingerprint, active_credentials())
     if "error" in quota:
         if quota["error"] == "Sign in again to check quota.":
-            return {"error": "ورود ذخیره‌شده منقضی یا رد شده است (401)؛ نسخهٔ تازهٔ ورود این حساب را ذخیره کن."}
+            return {"error": "ورود ذخیره‌شده منقضی یا رد شده است (401). ابتدا تازه‌سازی ورود را امتحان کن؛ حساب را حذف نکن.",
+                    "refresh_available": True}
         return {"error": "سهمیهٔ این حساب در دسترس نیست."}
     result = {"credits": quota["credits"]}
     for key in ("five_hour", "weekly"):
@@ -124,6 +127,30 @@ def quota_for(name):
             "reset": reset if type(reset) is int and 0 < reset < 253402300799 else None,
         }
     return result
+
+
+def refresh_auth_for(name):
+    before = accounts.read_saved(name)
+    fingerprint = accounts.identity(before)
+    active = active_credentials()
+    if active and accounts.identity(active) == fingerprint:
+        # A running desktop owns its token rotation. Only sync its latest snapshot.
+        updated, error = active, None
+    else:
+        updated, error = auth_recovery.refreshed_copy(before)
+    if updated != before:
+        with accounts.account_database(write=True) as db:
+            latest = db.execute("SELECT auth FROM snapshots WHERE profile = ? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
+            if not latest or latest[0] != before:
+                raise DashboardError("پروفایل حین تازه‌سازی تغییر کرد؛ برای جلوگیری از بازنویسی، عملیات متوقف شد.")
+            accounts.save_profile_record(db, name, updated)
+    if error:
+        raise DashboardError(error)
+    quota = quota_for(name)
+    if quota.get("error"):
+        return {"message": "نسخهٔ ورود بررسی و نگهداری شد، اما سهمیه هنوز در دسترس نیست: " + quota["error"],
+                "verified": False}
+    return {"message": "ورود تازه شد و دسترسی به سهمیه تأیید شد؛ پروفایل و حساب فعال حفظ شدند.", "verified": True}
 
 
 def warmup_for(name):
@@ -359,6 +386,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         recent[name] = now
                         self.server.warmup_times = recent
                         result = warmup_for(name)
+                elif self.path == "/api/refresh-auth":
+                    with self.server.actions:
+                        result = refresh_auth_for(name)
                 else:
                     with self.server.actions:
                         if self.path == "/api/export":

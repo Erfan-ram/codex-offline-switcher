@@ -174,6 +174,62 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(accounts.read_active()[1], self.active)
         self.assertEqual(accounts.read_saved("personal"), self.active)
 
+    def test_refresh_inactive_saves_new_snapshot_and_preserves_active(self):
+        old = b'{"tokens":{"account_id":"other","access_token":"old"}}'
+        new = b'{"tokens":{"account_id":"other","access_token":"new"}}'
+        accounts.save_profile("other", old)
+        with patch.object(accounts_web.auth_recovery, "refreshed_copy", return_value=(new, None)) as refresh, \
+             patch.object(accounts_web, "quota_for", return_value={"credits": 0}):
+            status, content = self.request("/api/refresh-auth", body={"name": "other"})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(content)["verified"])
+        refresh.assert_called_once_with(old)
+        self.assertEqual(accounts.read_saved("other"), new)
+        self.assertEqual(accounts.read_active()[1], self.active)
+        with accounts.account_database() as db:
+            self.assertEqual([row[0] for row in db.execute("SELECT auth FROM snapshots WHERE profile='other' ORDER BY id")], [old, new])
+
+    def test_refresh_active_only_syncs_live_snapshot(self):
+        old = b'{"tokens":{"account_id":"sample-account","access_token":"old"}}'
+        accounts.save_profile("personal", old)
+        with patch.object(accounts_web.auth_recovery, "refreshed_copy") as refresh, \
+             patch.object(accounts_web, "quota_for", return_value={"credits": 0}):
+            self.assertEqual(self.request("/api/refresh-auth", body={"name": "personal"})[0], 200)
+        refresh.assert_not_called()
+        self.assertEqual(accounts.read_saved("personal"), self.active)
+        self.assertEqual(accounts.read_active()[1], self.active)
+
+    def test_refresh_failure_keeps_rotated_snapshot_and_reports_failure(self):
+        old = b'{"tokens":{"account_id":"other","access_token":"old"}}'
+        new = b'{"tokens":{"account_id":"other","access_token":"new"}}'
+        accounts.save_profile("other", old)
+        with patch.object(accounts_web.auth_recovery, "refreshed_copy", return_value=(new, "Refresh failed")):
+            status, content = self.request("/api/refresh-auth", body={"name": "other"})
+        self.assertEqual(status, 400)
+        self.assertNotIn(b'"access_token"', content)
+        self.assertEqual(accounts.read_saved("other"), new)
+        self.assertEqual(accounts.read_active()[1], self.active)
+
+    def test_refresh_does_not_overwrite_a_concurrent_profile_update(self):
+        old = b'{"tokens":{"account_id":"other","access_token":"old"}}'
+        changed = b'{"tokens":{"account_id":"other","access_token":"changed"}}'
+        accounts.save_profile("other", old)
+        def concurrent(_):
+            accounts.save_profile("other", changed)
+            return old + b' ', None
+        with patch.object(accounts_web.auth_recovery, "refreshed_copy", side_effect=concurrent):
+            self.assertEqual(self.request("/api/refresh-auth", body={"name": "other"})[0], 400)
+        self.assertEqual(accounts.read_saved("other"), changed)
+
+    def test_unauthorized_quota_offers_refresh_without_attempting_it(self):
+        accounts.save_profile("personal", self.active)
+        with patch.object(accounts, "account_quota", return_value={"error": "Sign in again to check quota."}), \
+             patch.object(accounts_web.auth_recovery, "refreshed_copy") as refresh:
+            status, content = self.request("/api/quota", body={"name": "personal"})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(content)["refresh_available"])
+        refresh.assert_not_called()
+
     def test_warmup_failure_does_not_retry_or_expose_upstream_content(self):
         from unittest.mock import MagicMock
         import urllib.error

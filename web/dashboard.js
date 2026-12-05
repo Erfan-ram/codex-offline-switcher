@@ -156,10 +156,11 @@ function quotaCell(name, key) {
       title: new Date(window.reset * 1000).toLocaleString(locale)}, countdown));
     return cell;
   }
-  const text = state.pending.has(name) ? "در حال بررسی…" : quota?.error ? "نیاز به بررسی" : "بررسی نشده";
+  const text = state.pending.has(name) ? "در حال بررسی…" : quota?.error ? "نیاز به بررسی" : quota ? "سرویس گزارش نکرده" : "بررسی نشده";
   const label = element("span", {class: "quota-status", title: quota?.error || text}, text);
-  if (quota?.error) return element("button", {type: "button", class: "quota-retry", "data-check-profile": name,
-    title: quota.error}, label);
+  if (quota?.error) return element("button", {type: "button", class: "quota-retry",
+    [quota.refresh_available ? "data-refresh-profile" : "data-check-profile"]: name,
+    title: quota.error}, quota.refresh_available ? "تازه‌سازی ورود" : label);
   return label;
 }
 
@@ -258,7 +259,7 @@ function renderDetails() {
   const switchButton = button(profile.active ? "پروفایل فعال" : "فعال کردن پروفایل", "switch", "primary");
   switchButton.disabled = profile.active;
   const actions = element("div", {class: "detail-actions"}, switchButton,
-    button("وارم‌آپ", "warmup"), button("خروجی ZIP", "export"), button("حذف", "remove"));
+    button("تازه‌سازی ورود", "refresh-auth"), button("وارم‌آپ", "warmup"), button("خروجی ZIP", "export"), button("حذف", "remove"));
   detail.replaceChildren(element("p", {class: "detail-kicker"}, "جزئیات پروفایل"), identity, tags, quota, actions);
   renderQuotaControls();
 }
@@ -358,12 +359,13 @@ function setDialogError(message = "") {
 function openDialog(action, targetName = state.selected) {
   const name = targetName;
   const settings = {
+    "refresh-auth": ["ورود «" + name + "» تازه شود؟", "با خود Codex و در فضای موقت، مجوز ورود ذخیره‌شده تازه می‌شود؛ پیام مدل ارسال نمی‌شود و سهمیهٔ تولید مصرف نمی‌کند. کدکس این حساب را روی دستگاه‌های دیگر ببند. حساب فعال این دستگاه جابه‌جا نمی‌شود. برای حساب فعال، فقط آخرین ورود فعلی ذخیره می‌شود. اگر مجوز لغو شده باشد، نسخهٔ تازهٔ ورود لازم است؛ حساب را حذف نکن.", "تازه‌سازی و بررسی دسترسی"],
     warmup: ["وارم‌آپ «" + name + "» انجام شود؟", "یک درخواست واقعی و کوتاه با مدل gpt-6.2-sol ارسال می‌شود و از سهمیه مصرف می‌کند. مصرف دقیقاً یک درصد یا شروع و تمدید بازه‌ها تضمین نمی‌شود. حساب فعال سیستم عوض نمی‌شود.", "ارسال وارم‌آپ"],
     reset: ["سهمیهٔ «" + name + "» ریست شود؟", "با تأیید، یک اعتبار ریست این اکانت مصرف می‌شود و بازه‌های واجد شرایط بازنشانی می‌شوند.", "مصرف یک اعتبار و ریست"],
     save: ["ذخیرهٔ پروفایل فعال", "حساب فعال کدکس رو روی همین دستگاه ذخیره کن.", "ذخیرهٔ پروفایل"],
     import: ["وارد کردن پروفایل‌ها", "فایل ZIP را انتخاب کن یا روی صفحه بینداز. ابتدا مشخصات حساب‌ها را بررسی کن.", "تأیید و ذخیره"],
     switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهات رو ذخیره کن. برنامه‌های کدکس و VS Code ممکنه موقع تعویض حساب بسته بشن.", "تعویض حساب"],
-    remove: [`پروفایل «${name}» حذف بشه؟`, "یک نسخه برای بازیابی روی دستگاه می‌مونه. حساب فعال کدکس به کارش ادامه می‌ده.", "حذف پروفایل"],
+    remove: [`پروفایل «${name}» حذف بشه؟`, "اگر سهمیه در دسترس نیست، اول «تازه‌سازی ورود» را امتحان کن؛ شاید فقط توکن منقضی شده باشد. در صورت حذف، یک نسخه برای بازیابی روی دستگاه می‌ماند.", "حذف پروفایل"],
     "sign-out": ["از حساب فعال روی این دستگاه خارج می‌شی؟", "اول کارهات رو ذخیره کن. ممکنه برنامه‌های کدکس و VS Code بسته بشن. پروفایل‌های ذخیره‌شده همچنان در دسترس هستن.", "خروج از حساب"],
   };
   const [title, description, submit] = settings[action];
@@ -526,6 +528,10 @@ document.addEventListener("click", async (event) => {
     if (!state.busy) openDialog("reset", target.dataset.resetProfile);
     return;
   }
+  if (target.dataset.refreshProfile) {
+    if (!state.busy) openDialog("refresh-auth", target.dataset.refreshProfile);
+    return;
+  }
   if (target.dataset.checkProfile) await checkQuota(target.dataset.checkProfile);
   if (view) showView(view);
   if (profile) {
@@ -534,7 +540,7 @@ document.addEventListener("click", async (event) => {
     renderDetails();
     [...document.querySelectorAll(".profile-button")].find((item) => item.dataset.profile === profile)?.focus();
   }
-  if (["save", "import", "remove", "switch", "sign-out", "warmup"].includes(action)) openDialog(action);
+  if (["save", "import", "remove", "switch", "sign-out", "warmup", "refresh-auth"].includes(action)) openDialog(action);
   if (action === "terminal") {
     target.disabled = true;
     try {
