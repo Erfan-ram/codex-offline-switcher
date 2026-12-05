@@ -196,9 +196,9 @@ function renderProfiles() {
         quotaCell(profile.name, key));
     });
     rows.append(element("tr", {class: [selected ? "selected" : "", badge ? "has-reset" : ""].join(" ")},
-      element("td", {}, control, element("button", {type: "button", class: "row-warmup",
+      element("td", {}, element("div", {class: "profile-row-actions"}, element("button", {type: "button", class: "row-warmup",
         "data-warmup-profile": profile.name, "aria-label": "وارم‌آپ " + profile.name,
-        title: "ارسال درخواست کوتاه پس از تأیید و تازه‌سازی سهمیه"}, icon("refresh"), "وارم‌آپ")), ...values,
+        title: "ارسال درخواست کوتاه پس از تأیید و تازه‌سازی سهمیه"}, icon("refresh"), "وارم‌آپ"), control)), ...values,
       element("td", {class: "reset-cell"}, resetCell(profile.name))));
   }
   table.append(rows);
