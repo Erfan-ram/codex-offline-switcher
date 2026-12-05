@@ -80,12 +80,48 @@ function percent(value) {
   return typeof value === "number" ? percentFormat.format(value / 100) : "—";
 }
 
+function quotaTone(value) {
+  if (value > 90) return "full";
+  if (value > 60) return "healthy";
+  if (value > 30) return "moderate";
+  if (value > 10) return "low";
+  return "critical";
+}
+
+function resetCountdown(reset, weekly = false, now = Date.now()) {
+  if (!Number.isFinite(reset) || reset <= 0) return "";
+  const minutes = Math.max(0, Math.ceil((reset * 1000 - now) / 60000));
+  if (!minutes) return "زمان بازنشانی رسیده";
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor(minutes / 60) % 24;
+  const parts = [];
+  if (weekly && days) parts.push(numberFormat.format(days) + " روز");
+  const totalHours = weekly ? hours : Math.floor(minutes / 60);
+  if (totalHours) parts.push(numberFormat.format(totalHours) + " ساعت");
+  if (minutes % 60 || !parts.length) parts.push(numberFormat.format(minutes % 60) + " دقیقه");
+  return parts.join(" و ") + " تا بازنشانی";
+}
+
+function resetBadge(name) {
+  const credits = state.quota.get(name)?.credits;
+  return typeof credits === "number" && credits > 0
+    ? element("span", {class: "reset-badge", title: "اعتبار بازنشانی قابل استفاده"},
+      "↻ " + numberFormat.format(credits) + " ریست")
+    : null;
+}
+
 function quotaCell(name, key) {
   const quota = state.quota.get(name);
   const value = quota?.[key]?.remaining;
   if (typeof value === "number") {
-    return element("div", {class: "table-quota"}, element("strong", {}, percent(value)),
-      element("progress", {max: "100", value, class: value <= 30 ? "low" : "", "aria-label": key === "five_hour" ? "ماندهٔ پنج‌ساعته" : "ماندهٔ هفتگی"}));
+    const window = quota[key];
+    const cell = element("div", {class: "table-quota quota-" + quotaTone(value)},
+      element("strong", {}, percent(value)),
+      element("progress", {max: "100", value, "aria-label": key === "five_hour" ? "ماندهٔ پنج‌ساعته" : "ماندهٔ هفتگی"}));
+    const countdown = resetCountdown(window.reset, key === "weekly");
+    if (countdown) cell.append(element("small", {class: "table-countdown",
+      title: new Date(window.reset * 1000).toLocaleString(locale)}, countdown));
+    return cell;
   }
   const text = state.pending.has(name) ? "در حال بررسی…" : quota?.error ? "نیاز به بررسی" : "بررسی نشده";
   const label = element("span", {class: "quota-status", title: quota?.error || text}, text);
@@ -114,6 +150,8 @@ function renderProfiles() {
     const selected = profile.name === state.selected;
     const label = element("span", {class: "profile-label"}, element("strong", {dir: "auto"}, profile.name),
       element("small", {dir: "auto"}, profile.active ? "حساب فعال" : profile.email || profile.plan || "پروفایل ذخیره‌شده"));
+    const badge = resetBadge(profile.name);
+    if (badge) label.append(badge);
     const control = element("button", {type: "button", class: "profile-button",
       "data-profile": profile.name, "aria-pressed": String(selected)}, avatar(profile.name), label);
     const quota = state.quota.get(profile.name);
@@ -122,7 +160,8 @@ function renderProfiles() {
       return element("td", {class: typeof value === "number" ? "value" : "value muted", "data-quota": key},
         quotaCell(profile.name, key));
     });
-    rows.append(element("tr", {class: selected ? "selected" : ""}, element("td", {}, control), ...values));
+    rows.append(element("tr", {class: [selected ? "selected" : "", badge ? "has-reset" : ""].join(" ")},
+      element("td", {}, control), ...values));
   }
   table.append(rows);
   list.replaceChildren(table);
@@ -130,17 +169,18 @@ function renderProfiles() {
 
 function quotaWindow(label, window) {
   const remaining = window?.remaining;
-  const info = element("div", {},
+  const info = element("div", {class: typeof remaining === "number" ? "quota-" + quotaTone(remaining) : ""},
     element("div", {class: "quota-line"}, element("span", {}, label), element("strong", {}, percent(remaining))));
   if (remaining !== null && remaining !== undefined) {
     info.append(element("progress", {max: "100", value: remaining, "aria-label": label,
-      class: remaining <= 30 ? "low" : ""}));
+      }));
     if (window.reset) {
       const now = new Date();
       const reset = new Date(window.reset * 1000);
       const sameDay = now.toDateString() === reset.toDateString();
       const options = sameDay ? {timeStyle: "short"} : {dateStyle: "medium", timeStyle: "short"};
       info.append(element("small", {class: "quota-reset"}, "بازنشانی: " + reset.toLocaleString(locale, options)));
+      info.append(element("small", {class: "quota-reset"}, resetCountdown(window.reset, label.includes("هفتگی"))));
     }
   }
   return info;
@@ -164,6 +204,7 @@ function quotaDetails(name) {
 function renderDetails() {
   const detail = byId("detail");
   const profile = state.profiles.find((item) => item.name === state.selected);
+  detail.classList.toggle("has-reset", (state.quota.get(state.selected)?.credits || 0) > 0);
   if (!profile) {
     detail.replaceChildren(element("p", {class: "empty-state"}, "جزئیات پروفایل انتخاب‌شده اینجا نمایش داده می‌شه."));
     renderQuotaControls();
@@ -174,6 +215,8 @@ function renderDetails() {
   const tags = element("div", {class: "detail-status"});
   if (profile.active) tags.append(element("span", {class: "pill"}, "فعال"));
   if (profile.plan) tags.append(element("span", {class: "pill"}, profile.plan));
+  const badge = resetBadge(profile.name);
+  if (badge) tags.append(badge);
 
   const check = element("button", {type: "button", class: "text-button", "data-action": "quota"}, "بررسی سهمیه");
   const quota = element("div", {class: "quota-section"}, element("div", {class: "quota-title"}, "سهمیه‌ها", check),
@@ -199,6 +242,11 @@ function renderQuotaControls() {
 function renderQuota(name) {
   for (const row of byId("profile-list").querySelectorAll("tbody tr")) {
     if (row.querySelector("[data-profile]").dataset.profile !== name) continue;
+    row.classList.toggle("has-reset", (state.quota.get(name)?.credits || 0) > 0);
+    const label = row.querySelector(".profile-label");
+    label.querySelector(".reset-badge")?.remove();
+    const badge = resetBadge(name);
+    if (badge) label.append(badge);
     for (const cell of row.querySelectorAll("[data-quota]")) {
       const value = state.quota.get(name)?.[cell.dataset.quota]?.remaining;
       cell.replaceChildren(quotaCell(name, cell.dataset.quota));
@@ -207,6 +255,13 @@ function renderQuota(name) {
     break;
   }
   if (name === state.selected) byId("quota-data")?.replaceChildren(...quotaDetails(name));
+  if (name === state.selected) {
+    byId("detail").classList.toggle("has-reset", (state.quota.get(name)?.credits || 0) > 0);
+    const tags = document.querySelector("#detail .detail-status");
+    tags?.querySelector(".reset-badge")?.remove();
+    const badge = resetBadge(name);
+    if (badge && tags) tags.append(badge);
+  }
   renderQuotaControls();
 }
 

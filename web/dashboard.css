@@ -241,3 +241,27 @@ th:first-child, td:first-child { width: 44%; }
   th:first-child, td:first-child { width: 45%; padding-inline-start: 10px; }
   .profile-label small { font-size: .7rem; }
 }
+/* Remaining capacity uses the same scale in the table and details. */
+.quota-full { --quota-color: #31df86; }
+.quota-healthy { --quota-color: #83dba2; }
+.quota-moderate { --quota-color: #ead16d; }
+.quota-low { --quota-color: #f5a65e; }
+.quota-critical { --quota-color: #ff6f7d; }
+[class*="quota-"] > strong, [class*="quota-"] > .quota-line strong { color: var(--quota-color, inherit); }
+[class*="quota-"] > progress { accent-color: var(--quota-color); }
+[class*="quota-"] > progress::-webkit-progress-value { background: var(--quota-color); }
+[class*="quota-"] > progress::-moz-progress-bar { background: var(--quota-color); }
+.table-countdown { color: var(--subtle); font-size: .7rem; line-height: 1.7; overflow-wrap: anywhere; }
+.table-quota { max-width: 165px; }
+.reset-badge { display: inline-flex; align-items: center; width: fit-content; gap: 4px; padding: 3px 8px;
+  border: 1px solid #69c6ba77; border-radius: 20px; color: #a8f1df;
+  background: linear-gradient(120deg, #265148, #193932); font-size: .72rem; margin-top: 5px; }
+tr.has-reset { background: linear-gradient(90deg, #1b34302e, #244b3f55); }
+tr.has-reset td:first-child { box-shadow: inset -3px 0 #78d4bd; }
+tr.has-reset.selected { background: linear-gradient(90deg, #26453b99, #2c5147cc); }
+.detail.has-reset { border-color: #5ba58b; box-shadow: 0 0 22px #67d8ad12; }
+.profile-label > .reset-badge { white-space: normal; overflow: visible; }
+@media (max-width: 1100px) {
+  .account-grid { grid-template-columns: minmax(0, 1fr); }
+  .detail { max-width: none; }
+}
