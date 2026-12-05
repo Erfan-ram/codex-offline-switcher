@@ -1,123 +1,115 @@
-"""Refresh a saved credential through the installed Codex, in an isolated home."""
+"""Direct OAuth refresh of saved credentials, with no CLI or login flow."""
+import base64
+from contextlib import contextmanager
+from datetime import datetime, timezone
 import json
 import os
-from pathlib import Path
-from queue import Queue, Empty
-import shutil
-import subprocess
-import tempfile
-from threading import Thread
 import time
-
+import urllib.error
+import urllib.request
 import codex_accounts as accounts
 
+TOKEN_URL = 'https://auth.openai.com/oauth/token'
+CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann'
+LOGIN_REQUIRED = 'نیاز به لاگین مجدد اکانت'
+PERMANENT_CODES = {'invalid_grant', 'refresh_token_expired', 'refresh_token_reused',
+                   'refresh_token_invalidated', 'invalid_refresh_token', 'refresh_token_revoked'}
 
 class RecoveryError(ValueError):
-    pass
+    def __init__(self, message, *, login_required=False):
+        super().__init__(message)
+        self.login_required = login_required
 
+@contextmanager
+def refresh_lock():
+    """Serialize token exchange and persistence across switcher processes."""
+    root = accounts.store_path()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = root / '.auth-refresh.lock'
+    if path.is_symlink():
+        raise RecoveryError('قفل تازه‌سازی معتبر نیست؛ پروفایل تغییر نکرد.')
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'r+b') as handle:
+        if not os.fstat(handle.fileno()).st_size:
+            handle.write(b'0')
+            handle.flush()
+        deadline = time.monotonic() + 25
+        while True:
+            try:
+                handle.seek(0)
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise RecoveryError('تازه‌سازی دیگری در جریان است؛ کمی بعد دوباره بررسی کن.') from None
+                time.sleep(.1)
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
 
-def codex_executable():
-    if os.name == "nt":
-        root = Path(os.environ["LOCALAPPDATA"])
-        candidates = [root / "Programs/OpenAI/Codex/bin/codex.exe"]
-        candidates.extend((root / "OpenAI/Codex/bin").glob("*/codex.exe"))
-        for candidate in candidates:
-            if candidate.is_file():
-                return str(candidate)
-    found = shutil.which("codex")
-    if found:
-        return found
-    raise RecoveryError("برای تازه‌سازی، Codex CLI باید روی این دستگاه نصب باشد.")
-
+def _claims(token):
+    try:
+        payload = token.split('.')[1]
+        result = json.loads(base64.urlsafe_b64decode(payload + '=' * (-len(payload) % 4)))
+        return result if isinstance(result, dict) else {}
+    except (ValueError, IndexError, AttributeError):
+        return {}
 
 def refreshed_copy(data):
-    """Return (credential, safe error or None); never start login or inference."""
-    fingerprint = accounts.identity(data)
-    executable = codex_executable()
-    with tempfile.TemporaryDirectory(prefix="codex-auth-refresh-") as directory:
-        root = Path(directory)
-        home = root / "home"
-        home.mkdir(mode=0o700)
-        workspace = root / "empty"
-        workspace.mkdir(mode=0o700)
-        accounts.write_private(home / "auth.json", data)
-        accounts.write_private(home / "config.toml", b'cli_auth_credentials_store = "file"\n')
-        env = os.environ.copy()
-        # These overrides apply to this child process only.
-        for key in list(env):
-            if key.startswith("CODEX_") or key in ("OPENAI_API_KEY", "OPENAI_BASE_URL"):
-                env.pop(key, None)
-        env["CODEX_HOME"] = str(home)
-        process = subprocess.Popen([executable, "app-server", "--listen", "stdio://"],
-            cwd=workspace, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
-            creationflags=subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0)
-        messages = Queue()
-
-        def read_messages():
-            try:
-                for line in process.stdout:
-                    if len(line) > 1024 * 1024:
-                        break
-                    try:
-                        message = json.loads(line)
-                        if isinstance(message, dict) and message.get("id") in (1, 2):
-                            messages.put(message)
-                    except ValueError:
-                        pass
-            finally:
-                messages.put(None)
-
-        reader = Thread(target=read_messages, daemon=True)
-        reader.start()
-        deadline = time.monotonic() + 35
-
-        def send(message):
-            process.stdin.write(json.dumps(message) + "\n")
-            process.stdin.flush()
-
-        def receive(identifier):
-            while True:
-                message = messages.get(timeout=max(0.01, deadline - time.monotonic()))
-                if message is None:
-                    raise RecoveryError("ارتباط با Codex هنگام تازه‌سازی قطع شد؛ دوباره وضعیت را بررسی کن.")
-                if message.get("id") == identifier:
-                    return message
-
-        error = None
+    """Return (credential, safe error or None); never log tokens or server bodies."""
+    obj = json.loads(data)
+    accounts.identity(data)
+    tokens = obj['tokens']
+    refresh = tokens.get('refresh_token')
+    if not isinstance(refresh, str) or not refresh.strip():
+        return data, RecoveryError(LOGIN_REQUIRED + '؛ مجوز تازه‌سازی در پروفایل موجود نیست.', login_required=True)
+    provenance = tokens.get('oauth_provenance') or {}
+    if not isinstance(provenance, dict) or provenance.get('issuer', 'https://auth.openai.com') != 'https://auth.openai.com':
+        return data, RecoveryError('مرجع ورود این پروفایل پشتیبانی نمی‌شود؛ اطلاعات ورود ارسال نشد.')
+    client_id = provenance.get('client_id') or CLIENT_ID
+    if not isinstance(client_id, str) or not client_id.strip():
+        return data, RecoveryError('شناسهٔ برنامهٔ ورود معتبر نیست؛ پروفایل حفظ شد.')
+    request = urllib.request.Request(TOKEN_URL, data=json.dumps({'client_id': client_id,
+        'grant_type': 'refresh_token', 'refresh_token': refresh, 'refresh_reason': 'forced'}).encode(),
+        headers={'Content-Type': 'application/json', 'Accept': 'application/json'}, method='POST')
+    try:
+        with urllib.request.build_opener(accounts.NoRedirect()).open(request, timeout=15) as response:
+            payload = json.loads(response.read(65537))
+    except urllib.error.HTTPError as error:
         try:
-            send({"id": 1, "method": "initialize", "params": {
-                "clientInfo": {"name": "codex_account_switcher", "version": "1.0"}}})
-            if "error" in receive(1):
-                raise RecoveryError("نسخهٔ Codex از این روش تازه‌سازی پشتیبانی نکرد.")
-            send({"method": "initialized", "params": {}})
-            send({"id": 2, "method": "account/read", "params": {"refreshToken": True}})
-            reply = receive(2)
-            if "error" in reply:
-                # Only classify the upstream message; never expose it or log it.
-                reason = json.dumps(reply["error"]).lower()
-                if any(word in reason for word in ("reused", "revoked", "invalidated", "expired")):
-                    error = "مجوز تازه‌سازی رد شده؛ یک نسخهٔ تازه از ورود همین حساب لازم است. حساب را حذف نکن."
-                else:
-                    error = "Codex نتوانست ورود را تازه کند؛ ممکن است مشکل شبکه یا مجوز ورود باشد. حساب حذف نشده است."
-            elif not (reply.get("result") or {}).get("account"):
-                error = "Codex ورود قابل استفاده‌ای برنگرداند؛ ممکن است مجوز تازه‌سازی منقضی یا لغو شده باشد. یک نسخهٔ تازه از ورود همین حساب لازم است؛ پروفایل را حذف نکن."
-        except Empty:
-            error = "مهلت تازه‌سازی تمام شد؛ نتیجه نامشخص است. حساب حذف نشده است."
-        except (OSError, RecoveryError) as exception:
-            error = str(exception) if isinstance(exception, RecoveryError) else "اجرای تازه‌سازی ممکن نشد. حساب حذف نشده است."
+            rejection = json.loads(error.read(65536))
+            detail = rejection.get('error') if isinstance(rejection, dict) else None
+            code = (detail.get('code') or detail.get('type')) if isinstance(detail, dict) else detail
+        except (ValueError, OSError):
+            code = None
         finally:
-            process.terminate()
-            try:
-                process.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait(timeout=5)
-            reader.join(timeout=2)
-            process.stdin.close()
-            process.stdout.close()
-        # Keep rotated tokens even when the subsequent account read failed.
-        updated = (home / "auth.json").read_bytes() if (home / "auth.json").is_file() else data
-        if accounts.identity(updated) != fingerprint:
-            raise RecoveryError("هویت حساب پس از تازه‌سازی مطابق نبود؛ پروفایل اصلی حفظ شد.")
-        return updated, error
+            error.close()
+        if error.code in (400, 401) and isinstance(code, str) and code.lower() in PERMANENT_CODES:
+            return data, RecoveryError(LOGIN_REQUIRED + '؛ سرویس مجوز تازه‌سازی ذخیره‌شده را رد کرد.', login_required=True)
+        return data, RecoveryError(f'تازه‌سازی فعلاً انجام نشد (HTTP {error.code})؛ نیاز به ورود مجدد تأیید نشده است.')
+    except (OSError, ValueError):
+        return data, RecoveryError('نتیجهٔ تازه‌سازی به‌علت ارتباط یا پاسخ نامعتبر مشخص نیست؛ نیاز به ورود مجدد تأیید نشده است.')
+    if not isinstance(payload, dict) or not isinstance(payload.get('access_token'), str) or not payload['access_token'].strip():
+        return data, RecoveryError('پاسخ تازه‌سازی معتبر نبود؛ پروفایل اصلی حفظ شد.')
+    for key in ('access_token', 'id_token'):
+        claim = _claims(payload.get(key, '')).get('https://api.openai.com/auth') or {}
+        account = claim.get('chatgpt_account_id') if isinstance(claim, dict) else None
+        if account and account != tokens['account_id']:
+            return data, RecoveryError('هویت پاسخ تازه‌سازی با حساب انتخاب‌شده مطابق نبود؛ پروفایل اصلی حفظ شد.')
+    for key in ('access_token', 'refresh_token', 'id_token'):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            tokens[key] = value
+    obj['last_refresh'] = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+    updated = json.dumps(obj, ensure_ascii=False).encode()
+    return updated, None

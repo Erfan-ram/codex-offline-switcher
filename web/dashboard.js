@@ -171,8 +171,10 @@ function quotaCell(name, key) {
       title: new Date(window.reset * 1000).toLocaleString(locale)}, countdown));
     return cell;
   }
-  const text = state.pending.has(name) ? "در حال بررسی…" : quota?.error ? "نیاز به بررسی" : quota ? "سرویس گزارش نکرده" : "بررسی نشده";
+  const text = state.pending.has(name) ? "در حال بررسی…" : quota?.auth_status === "login_required"
+    ? "نیاز به لاگین مجدد اکانت" : quota?.error ? "نیاز به بررسی" : quota ? "سرویس گزارش نکرده" : "بررسی نشده";
   const label = element("span", {class: "quota-status", title: quota?.error || text}, text);
+  if (quota?.auth_status === "login_required") return element("span", {class: "quota-login-required", title: quota.error}, text);
   if (quota?.error) return element("button", {type: "button", class: "quota-retry",
     [quota.refresh_available ? "data-refresh-profile" : "data-check-profile"]: name,
     title: quota.error}, quota.refresh_available ? "تازه‌سازی ورود" : label);
@@ -402,7 +404,7 @@ function setDialogError(message = "") {
 function openDialog(action, targetName = state.selected) {
   const name = targetName;
   const settings = {
-    "refresh-auth": ["ورود «" + name + "» تازه شود؟", "با خود Codex و در فضای موقت، مجوز ورود ذخیره‌شده تازه می‌شود؛ پیام مدل ارسال نمی‌شود و سهمیهٔ تولید مصرف نمی‌کند. کدکس این حساب را روی دستگاه‌های دیگر ببند. حساب فعال این دستگاه جابه‌جا نمی‌شود. برای حساب فعال، فقط آخرین ورود فعلی ذخیره می‌شود. اگر مجوز لغو شده باشد، نسخهٔ تازهٔ ورود لازم است؛ حساب را حذف نکن.", "تازه‌سازی و بررسی دسترسی"],
+    "refresh-auth": ["ورود «" + name + "» تازه شود؟", "مجوز ورود مستقیماً از سرویس OpenAI تازه می‌شود؛ نصب Codex CLI لازم نیست و پیام مدل ارسال نمی‌شود. کدکس این حساب را روی دستگاه‌های دیگر ببند. ورود فعال این دستگاه بازنویسی نمی‌شود؛ برای آن فقط آخرین نسخهٔ ورود فعلی ذخیره می‌شود. فقط اگر سرویس مجوز را قطعاً نامعتبر اعلام کند، پیام نیاز به لاگین مجدد نمایش داده می‌شود.", "تازه‌سازی و بررسی دسترسی"],
     warmup: ["وارم‌آپ «" + name + "» انجام شود؟", "فقط یک درخواست با مدل gpt-6.2-sol و ابزار واقعی جست‌وجوی وب ارسال می‌شود؛ یک موضوع عمومی در منابع رسمی بررسی می‌شود. این درخواست از سهمیه مصرف می‌کند. نتیجهٔ اجرای جست‌وجو و درصد قبل و بعد نمایش داده می‌شود. کاهش دقیق ۱٪ تضمینی نیست و درخواست تکراری ارسال نمی‌شود.", "وارم‌آپ با جست‌وجوی وب · یک درخواست"],
     reset: ["سهمیهٔ «" + name + "» ریست شود؟", "با تأیید، یک اعتبار ریست این اکانت مصرف می‌شود و بازه‌های واجد شرایط بازنشانی می‌شوند.", "مصرف یک اعتبار و ریست"],
     save: ["ذخیرهٔ پروفایل فعال", "حساب فعال کدکس رو روی همین دستگاه ذخیره کن.", "ذخیرهٔ پروفایل"],

@@ -228,7 +228,7 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(self.request("/api/refresh-auth", body={"name": "other"})[0], 400)
         self.assertEqual(accounts.read_saved("other"), changed)
 
-    def test_unauthorized_quota_offers_refresh_without_attempting_it(self):
+    def test_active_unauthorized_quota_does_not_rotate_running_desktop_credentials(self):
         accounts.save_profile("personal", self.active)
         with patch.object(accounts, "account_quota", return_value={"error": "Sign in again to check quota."}), \
              patch.object(accounts_web.auth_recovery, "refreshed_copy") as refresh:
@@ -236,6 +236,74 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(json.loads(content)["refresh_available"])
         refresh.assert_not_called()
+
+    def test_quota_automatically_refreshes_inactive_account_once(self):
+        old = b'{"tokens":{"account_id":"other","access_token":"old","refresh_token":"refresh"}}'
+        new = b'{"tokens":{"account_id":"other","access_token":"new","refresh_token":"rotated"}}'
+        accounts.save_profile("other", old)
+        healthy = {"credits": 0, "five_hour": {"used_percent": 12}, "weekly": None}
+        with patch.object(accounts, "account_quota", side_effect=[{"error":"Sign in again to check quota."}, healthy]), \
+             patch.object(accounts_web.auth_recovery, "refreshed_copy", return_value=(new,None)) as refresh:
+            result = accounts_web.quota_for("other")
+        self.assertEqual(result["five_hour"]["remaining"], 88)
+        refresh.assert_called_once_with(old)
+        self.assertEqual(accounts.read_saved("other"), new)
+        self.assertEqual(accounts.read_active()[1], self.active)
+
+    def test_permanent_rejection_is_cached_until_credential_changes(self):
+        old = b'{"tokens":{"account_id":"other","access_token":"old","refresh_token":"refresh"}}'
+        accounts.save_profile("other", old)
+        failure = accounts_web.auth_recovery.RecoveryError("نیاز به لاگین مجدد اکانت", login_required=True)
+        with patch.object(accounts, "account_quota", return_value={"error":"Sign in again to check quota."}), \
+             patch.object(accounts_web.auth_recovery, "refreshed_copy", return_value=(old,failure)) as refresh:
+            for _ in range(2):
+                result = accounts_web.quota_for("other")
+                self.assertEqual(result["auth_status"], "login_required")
+            self.assertEqual(refresh.call_count, 1)
+            accounts.save_profile("other", old + b' ')
+            accounts_web.quota_for("other")
+            self.assertEqual(refresh.call_count, 2)
+        self.assertEqual(accounts.read_active()[1], self.active)
+
+    def test_network_refresh_failure_does_not_claim_login_and_has_cooldown(self):
+        old = b'{"tokens":{"account_id":"other","access_token":"old","refresh_token":"refresh"}}'
+        accounts.save_profile("other", old)
+        failure = accounts_web.auth_recovery.RecoveryError("Temporary failure")
+        with patch.object(accounts, "account_quota", return_value={"error":"Sign in again to check quota."}), \
+             patch.object(accounts_web.auth_recovery, "refreshed_copy", return_value=(old,failure)) as refresh:
+            for _ in range(2):
+                result = accounts_web.quota_for("other")
+                self.assertEqual(result["auth_status"], "refresh_unavailable")
+            refresh.assert_called_once()
+        self.assertEqual(accounts.read_saved("other"), old)
+
+    def test_non_auth_quota_failure_never_rotates_tokens(self):
+        accounts.save_profile("personal", self.active)
+        with patch.object(accounts, "account_quota", return_value={"error":"Could not read account quota."}), \
+             patch.object(accounts_web.auth_recovery, "refreshed_copy") as refresh:
+            result = accounts_web.quota_for("personal")
+        refresh.assert_not_called()
+        self.assertNotIn("auth_status", result)
+
+    def test_stale_refresh_request_does_not_reuse_an_already_rotated_token(self):
+        old = b'{"tokens":{"account_id":"other","access_token":"old","refresh_token":"old-refresh"}}'
+        new = b'{"tokens":{"account_id":"other","access_token":"new","refresh_token":"new-refresh"}}'
+        accounts.save_profile("other", new)
+        with patch.object(accounts_web.auth_recovery, "refreshed_copy") as refresh:
+            accounts_web.refresh_saved_auth("other", expected=old)
+        refresh.assert_not_called()
+        self.assertEqual(accounts.read_saved("other"), new)
+
+    def test_successful_refresh_with_remaining_401_does_not_claim_login_required(self):
+        old = b'{"tokens":{"account_id":"other","access_token":"old","refresh_token":"old-refresh"}}'
+        new = b'{"tokens":{"account_id":"other","access_token":"new","refresh_token":"new-refresh"}}'
+        accounts.save_profile("other", old)
+        with patch.object(accounts, "account_quota", return_value={"error":"Sign in again to check quota."}), \
+             patch.object(accounts_web.auth_recovery, "refreshed_copy", return_value=(new,None)) as refresh:
+            result = accounts_web.quota_for("other")
+        refresh.assert_called_once()
+        self.assertEqual(result["auth_status"], "refresh_unavailable")
+        self.assertEqual(accounts.read_saved("other"), new)
 
     def test_warmup_failure_does_not_retry_or_expose_upstream_content(self):
         from unittest.mock import MagicMock

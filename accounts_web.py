@@ -3,6 +3,7 @@
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import hashlib
 import math
 import os
 from pathlib import Path
@@ -22,6 +23,8 @@ import urllib.request
 
 import codex_accounts as accounts
 import auth_recovery
+
+AUTH_REFRESH_STATE = {}
 
 
 WEB = Path(__file__).with_name("web")
@@ -106,15 +109,28 @@ def dashboard():
     } if active else None}
 
 
-def quota_for(name):
+def quota_for(name, *, allow_refresh=True):
     fingerprint = accounts.profile_ids().get(name)
     if fingerprint is None:
         raise DashboardError("این پروفایل دیگه ذخیره نیست.")
-    quota = accounts.account_quota(name, fingerprint, active_credentials())
+    active = active_credentials()
+    source = active if active and accounts.identity(active) == fingerprint else accounts.read_saved(name)
+    quota = accounts.account_quota(name, fingerprint, active)
+    if quota.get("error") == "Sign in again to check quota." and allow_refresh:
+        try:
+            refresh_saved_auth(name, expected=source)
+        except auth_recovery.RecoveryError as error:
+            return {"error": str(error), "auth_status": "login_required" if error.login_required else "refresh_unavailable",
+                    "refresh_available": not error.login_required}
+        return quota_for(name, allow_refresh=False)
     if "error" in quota:
         if quota["error"] == "Sign in again to check quota.":
-            return {"error": "ورود ذخیره‌شده منقضی یا رد شده است (401). ابتدا تازه‌سازی ورود را امتحان کن؛ حساب را حذف نکن.",
-                    "refresh_available": True}
+            message = "ورود هنوز رد می‌شود (401)؛ نیاز به لاگین مجدد تأیید نشده است. اگر حساب فعال است، اجازه بده خود Codex ورودش را تازه کند."
+            if not (active and accounts.identity(active) == fingerprint):
+                AUTH_REFRESH_STATE[(str(accounts.store_path()), name)] = (hashlib.sha256(source).hexdigest(),
+                    auth_recovery.RecoveryError(message), time.monotonic() + 60)
+            return {"error": message,
+                    "auth_status": "refresh_unavailable", "refresh_available": True}
         return {"error": "سهمیهٔ این حساب در دسترس نیست."}
     result = {"credits": quota["credits"]}
     for key in ("five_hour", "weekly"):
@@ -129,24 +145,53 @@ def quota_for(name):
     return result
 
 
-def refresh_auth_for(name):
+def refresh_saved_auth(name, *, expected=None):
+    with auth_recovery.refresh_lock():
+        return _refresh_saved_auth_locked(name, expected=expected)
+
+
+def _refresh_saved_auth_locked(name, *, expected=None):
     before = accounts.read_saved(name)
+    # Another caller may already have refreshed the snapshot since the failed read.
+    if expected is not None and before != expected:
+        return
     fingerprint = accounts.identity(before)
+    key = (str(accounts.store_path()), name)
+    digest = hashlib.sha256(before).hexdigest()
+    cached = AUTH_REFRESH_STATE.get(key)
     active = active_credentials()
-    if active and accounts.identity(active) == fingerprint:
+    is_active = active and accounts.identity(active) == fingerprint
+    if not is_active and cached and cached[0] == digest and (cached[1].login_required or time.monotonic() < cached[2]):
+        raise cached[1]
+    if is_active:
         # A running desktop owns its token rotation. Only sync its latest snapshot.
         updated, error = active, None
     else:
         updated, error = auth_recovery.refreshed_copy(before)
+    if accounts.identity(updated) != fingerprint:
+        raise auth_recovery.RecoveryError("هویت پاسخ تازه‌سازی مطابق نبود؛ پروفایل اصلی حفظ شد.")
     if updated != before:
+        # Retain rotated credentials even if a concurrent import prevents the DB update.
+        accounts.publish(accounts.store_path() / "auth-refresh-backups", uuid.uuid4().hex,
+                         lambda stage: accounts.write_files(stage, updated))
         with accounts.account_database(write=True) as db:
             latest = db.execute("SELECT auth FROM snapshots WHERE profile = ? ORDER BY id DESC LIMIT 1", (name,)).fetchone()
             if not latest or latest[0] != before:
                 raise DashboardError("پروفایل حین تازه‌سازی تغییر کرد؛ برای جلوگیری از بازنویسی، عملیات متوقف شد.")
             accounts.save_profile_record(db, name, updated)
     if error:
-        raise DashboardError(error)
-    quota = quota_for(name)
+        failure = error if isinstance(error, auth_recovery.RecoveryError) else auth_recovery.RecoveryError(str(error))
+        AUTH_REFRESH_STATE[key] = (digest, failure, time.monotonic() + 60)
+        raise failure
+    AUTH_REFRESH_STATE.pop(key, None)
+
+
+def refresh_auth_for(name):
+    try:
+        refresh_saved_auth(name)
+    except auth_recovery.RecoveryError as error:
+        raise DashboardError(str(error)) from None
+    quota = quota_for(name, allow_refresh=False)
     if quota.get("error"):
         return {"message": "نسخهٔ ورود بررسی و نگهداری شد، اما سهمیه هنوز در دسترس نیست: " + quota["error"],
                 "verified": False}
