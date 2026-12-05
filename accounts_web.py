@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from threading import Lock, Thread
 import webbrowser
 import zipfile
@@ -36,6 +37,7 @@ ACTION_ERRORS = {
     "/api/import": "فایل ZIP خوانده نشد. نوع فایل و سالم بودنش رو بررسی کن.",
     "/api/import-preview": "پیش‌نمایش ZIP ممکن نشد. نوع فایل و صحت اطلاعاتش را بررسی کن.",
     "/api/quota": "سهمیهٔ این پروفایل قابل دریافت نیست.",
+    "/api/warmup": "درخواست وارم‌آپ انجام نشد. سهمیه و اعتبار ورود حساب را بررسی کن.",
     "/api/remove": "حذف پروفایل ممکن نشد.",
     "/api/save": "ذخیرهٔ حساب فعال ممکن نشد.",
     "/api/sign-out": "خروج از حساب ممکن نشد.",
@@ -109,7 +111,7 @@ def quota_for(name):
     quota = accounts.account_quota(name, fingerprint, active_credentials())
     if "error" in quota:
         if quota["error"] == "Sign in again to check quota.":
-            return {"error": "برای بررسی سهمیه، دوباره وارد این حساب شو."}
+            return {"error": "ورود ذخیره‌شده منقضی یا رد شده است (401)؛ نسخهٔ تازهٔ ورود این حساب را ذخیره کن."}
         return {"error": "سهمیهٔ این حساب در دسترس نیست."}
     result = {"credits": quota["credits"]}
     for key in ("five_hour", "weekly"):
@@ -122,6 +124,50 @@ def quota_for(name):
             "reset": reset if type(reset) is int and 0 < reset < 253402300799 else None,
         }
     return result
+
+
+def warmup_for(name):
+    """One small inference, with no tools, retries, login or credential mutation."""
+    fingerprint = accounts.profile_ids().get(name)
+    if fingerprint is None:
+        raise DashboardError("این پروفایل پیدا نشد.")
+    active = active_credentials()
+    data = active if active and accounts.identity(active) == fingerprint else accounts.read_saved(name)
+    tokens = json.loads(data)["tokens"]
+    body = {"model": "gpt-6.2-sol", "instructions": "Reply with exactly OK.",
+            "input": [{"role": "user", "content": [{"type": "input_text", "text": "Reply OK."}]}],
+            "tools": [], "store": False, "stream": True, "reasoning": {"effort": "low"}}
+    request = urllib.request.Request("https://chatgpt.com/backend-api/codex/responses",
+        data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + tokens["access_token"],
+        "ChatGPT-Account-Id": tokens["account_id"], "Content-Type": "application/json",
+        "Accept": "text/event-stream"}, method="POST")
+    try:
+        deadline = time.monotonic() + 45
+        size = 0
+        with urllib.request.build_opener(accounts.NoRedirect()).open(request, timeout=15) as response:
+            for line in response:
+                size += len(line)
+                if size > 1024 * 1024 or time.monotonic() > deadline:
+                    break
+                if not line.startswith(b"data: "):
+                    continue
+                event = json.loads(line[6:])
+                if event.get("type") == "response.completed":
+                    return {"message": "وارم‌آپ انجام شد؛ یک درخواست کوتاه مصرف شد. سهمیه دوباره بررسی می‌شود."}
+                if event.get("type") in ("response.failed", "response.incomplete", "error"):
+                    raise DashboardError("سرویس وارم‌آپ را کامل نکرد؛ قبل از تلاش بعدی سهمیه را بررسی کن.")
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code == 401:
+            raise DashboardError("ورود ذخیره‌شده رد شد (401). نسخهٔ تازهٔ ورود این حساب را ذخیره کن.") from None
+        if error.code == 429:
+            raise DashboardError("سرویس درخواست را محدود کرد (429). سهمیه و زمان بازنشانی را بررسی کن.") from None
+        raise DashboardError(f"سرویس وارم‌آپ را نپذیرفت (HTTP {error.code}).") from None
+    except DashboardError:
+        raise
+    except (OSError, ValueError):
+        raise DashboardError("نتیجهٔ وارم‌آپ مشخص نشد؛ ممکن است سهمیه مصرف شده باشد. تکرار خودکار انجام نشد.") from None
+    raise DashboardError("پایان موفق وارم‌آپ تأیید نشد؛ قبل از تلاش بعدی سهمیه را بررسی کن.")
 
 
 def consume_reset(name, request_id):
@@ -304,6 +350,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 elif self.path == "/api/reset":
                     with self.server.actions:
                         result = consume_reset(name, body.get("request_id"))
+                elif self.path == "/api/warmup":
+                    with self.server.actions:
+                        now = time.monotonic()
+                        recent = getattr(self.server, "warmup_times", {})
+                        if now - recent.get(name, -1000) < 60:
+                            raise DashboardError("بین دو وارم‌آپ این حساب حداقل یک دقیقه صبر کن.")
+                        recent[name] = now
+                        self.server.warmup_times = recent
+                        result = warmup_for(name)
                 else:
                     with self.server.actions:
                         if self.path == "/api/export":

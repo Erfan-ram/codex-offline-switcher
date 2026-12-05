@@ -22,6 +22,8 @@ The profile table shows quota progress bars and distinguishes pending checks fro
 
 Use **ذخیرهٔ ورود فعلی** on the home page to save the account already signed into Codex, including an account that has no saved profile yet. The active-account card also offers a save button for an unsaved account. This copies the existing file-backed credentials without starting a login or changing the active account.
 
+Select a profile and choose **وارم‌آپ** in its details to send one real, short `gpt-6.2-sol` request after confirmation. It uses low reasoning, no tools and no stored conversation, then checks quota again. This consumes real quota; it does not guarantee a one-percent decrease or start, extend or reset a quota window. Requests are not retried automatically, and each account has a one-minute cooldown. A failed or interrupted request may still consume quota. Warm-up uses the existing credential without switching accounts, refreshing tokens, logging in or logging out. A rejected saved sign-in (401) needs a fresh credential snapshot; warm-up cannot fix it. This requires network access to the Codex backend and model availability for the selected account.
+
 Drop one single-account or group ZIP anywhere on the dashboard, or choose it through **ورود ZIP**. The dashboard verifies the package and previews its profile names, emails and plans when available. Nothing is imported until you choose **تأیید و ذخیره**. Single-account packages let you choose the profile name; group packages keep their names and resolve conflicts using the existing import rules. Cancel to leave saved profiles unchanged.
 
 ### Terminal

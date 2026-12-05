@@ -155,6 +155,45 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.request("/api/import-preview", raw=damaged.getvalue())[0], 400)
         self.assertEqual(accounts.read_saved("personal"), self.active)
 
+    def test_warmup_is_one_minimal_request_and_preserves_credentials(self):
+        from unittest.mock import MagicMock
+        accounts.save_profile("personal", self.active)
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value = BytesIO(
+            b'data: {"type":"response.created"}\n\ndata: {"type":"response.completed"}\n\n')
+        with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
+            self.assertEqual(self.request("/api/warmup", body={"name": "personal"})[0], 200)
+            self.assertEqual(self.request("/api/warmup", body={"name": "personal"})[0], 400)
+        opener.open.assert_called_once()
+        sent = opener.open.call_args.args[0]
+        payload = json.loads(sent.data)
+        self.assertEqual(sent.full_url, "https://chatgpt.com/backend-api/codex/responses")
+        self.assertEqual(payload["tools"], [])
+        self.assertFalse(payload["store"])
+        self.assertEqual(payload["reasoning"], {"effort": "low"})
+        self.assertEqual(accounts.read_active()[1], self.active)
+        self.assertEqual(accounts.read_saved("personal"), self.active)
+
+    def test_warmup_failure_does_not_retry_or_expose_upstream_content(self):
+        from unittest.mock import MagicMock
+        import urllib.error
+        accounts.save_profile("personal", self.active)
+        for status in (401, 429, 500):
+            with self.subTest(status=status):
+                opener = MagicMock()
+                opener.open.side_effect = urllib.error.HTTPError("https://chatgpt.com", status,
+                    "sample-secret", {}, BytesIO(b"sample-secret"))
+                with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
+                    with self.assertRaises(accounts_web.DashboardError) as error:
+                        accounts_web.warmup_for("personal")
+                self.assertNotIn("sample-secret", str(error.exception))
+                opener.open.assert_called_once()
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value = BytesIO(b'data: {"type":"response.failed"}\n')
+        with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
+            with self.assertRaises(accounts_web.DashboardError):
+                accounts_web.warmup_for("personal")
+
     def test_reset_requires_valid_request_and_posts_once_with_same_id(self):
         accounts.save_profile("personal", self.active)
         self.assertEqual(self.request("/api/reset", body={"name": "personal"})[0], 400)

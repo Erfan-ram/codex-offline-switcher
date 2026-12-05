@@ -258,7 +258,7 @@ function renderDetails() {
   const switchButton = button(profile.active ? "پروفایل فعال" : "فعال کردن پروفایل", "switch", "primary");
   switchButton.disabled = profile.active;
   const actions = element("div", {class: "detail-actions"}, switchButton,
-    button("خروجی ZIP", "export"), button("حذف", "remove"));
+    button("وارم‌آپ", "warmup"), button("خروجی ZIP", "export"), button("حذف", "remove"));
   detail.replaceChildren(element("p", {class: "detail-kicker"}, "جزئیات پروفایل"), identity, tags, quota, actions);
   renderQuotaControls();
 }
@@ -358,6 +358,7 @@ function setDialogError(message = "") {
 function openDialog(action, targetName = state.selected) {
   const name = targetName;
   const settings = {
+    warmup: ["وارم‌آپ «" + name + "» انجام شود؟", "یک درخواست واقعی و کوتاه با مدل gpt-6.2-sol ارسال می‌شود و از سهمیه مصرف می‌کند. مصرف دقیقاً یک درصد یا شروع و تمدید بازه‌ها تضمین نمی‌شود. حساب فعال سیستم عوض نمی‌شود.", "ارسال وارم‌آپ"],
     reset: ["سهمیهٔ «" + name + "» ریست شود؟", "با تأیید، یک اعتبار ریست این اکانت مصرف می‌شود و بازه‌های واجد شرایط بازنشانی می‌شوند.", "مصرف یک اعتبار و ریست"],
     save: ["ذخیرهٔ پروفایل فعال", "حساب فعال کدکس رو روی همین دستگاه ذخیره کن.", "ذخیرهٔ پروفایل"],
     import: ["وارد کردن پروفایل‌ها", "فایل ZIP را انتخاب کن یا روی صفحه بینداز. ابتدا مشخصات حساب‌ها را بررسی کن.", "تأیید و ذخیره"],
@@ -533,7 +534,7 @@ document.addEventListener("click", async (event) => {
     renderDetails();
     [...document.querySelectorAll(".profile-button")].find((item) => item.dataset.profile === profile)?.focus();
   }
-  if (["save", "import", "remove", "switch", "sign-out"].includes(action)) openDialog(action);
+  if (["save", "import", "remove", "switch", "sign-out", "warmup"].includes(action)) openDialog(action);
   if (action === "terminal") {
     target.disabled = true;
     try {
