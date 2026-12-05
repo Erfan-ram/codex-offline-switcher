@@ -1,0 +1,74 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+function dashboard() {
+  const nodes = new Map();
+  const timers = new Map();
+  const storage = new Map();
+  let next = 0;
+  const context = vm.createContext({
+    Intl, Date, Map, Set, Promise,
+    document: {
+      getElementById(id) {
+        if (!nodes.has(id)) nodes.set(id, {setAttribute(key, value) { this[key] = value; }});
+        return nodes.get(id);
+      },
+      querySelector: () => ({content: 'test'}),
+    },
+    localStorage: {setItem: (key, value) => storage.set(key, value)},
+    setInterval: (callback, delay) => { timers.set(++next, {callback, delay}); return next; },
+    clearInterval: (id) => timers.delete(id),
+  });
+  const source = fs.readFileSync(__dirname + '/web/dashboard.js', 'utf8');
+  vm.runInContext(source.slice(0, source.indexOf('byId("action-form").addEventListener')), context);
+  vm.runInContext('renderQuota = () => {}; renderQuotaControls = () => {};', context);
+  return {context, nodes, timers, storage, run: (code) => vm.runInContext(code, context)};
+}
+
+test('auto refresh has one 60-second timer and remembers on/off', () => {
+  const app = dashboard();
+  app.run('setAutoRefresh(true); setAutoRefresh(true);');
+  assert.equal(app.timers.size, 1);
+  assert.equal([...app.timers.values()][0].delay, 60_000);
+  assert.equal(app.nodes.get('auto-refresh')['aria-checked'], 'true');
+  app.run('setAutoRefresh(false);');
+  assert.equal(app.timers.size, 0);
+  assert.equal(app.storage.get('codex-accounts-auto-refresh'), 'false');
+  assert.equal(app.nodes.get('auto-refresh')['aria-checked'], 'false');
+});
+
+test('post-action quota waits for an old read then requests fresh quota with polling off', async () => {
+  const app = dashboard();
+  const resolvers = [];
+  app.context.fetchQuota = () => new Promise((resolve) => resolvers.push(resolve));
+  app.run('state.profiles = [{name: "target"}]; request = fetchQuota; setAutoRefresh(false);');
+  const old = app.run('checkQuota("target")');
+  const fresh = app.run('refreshActionQuota("target")');
+  assert.equal(resolvers.length, 1);
+  resolvers[0]({five_hour: {remaining: 90}});
+  await old;
+  await Promise.resolve();
+  assert.equal(resolvers.length, 2);
+  resolvers[1]({five_hour: {remaining: 89}});
+  await fresh;
+  assert.equal(app.run('state.quota.get("target").five_hour.remaining'), 89);
+  assert.equal(app.timers.size, 0);
+});
+
+test('overlapping quota reads share the in-flight request', async () => {
+  const app = dashboard();
+  let finish;
+  let requests = 0;
+  app.context.fetchQuota = () => { requests++; return new Promise((resolve) => { finish = resolve; }); };
+  app.run('state.profiles = [{name: "target"}]; request = fetchQuota;');
+  const first = app.run('checkQuota("target")');
+  const second = app.run('checkQuota("target")');
+  assert.equal(first, second);
+  assert.equal(requests, 1);
+  finish({credits: 0});
+  await first;
+  assert.equal(app.run('state.pending.size'), 0);
+  assert.equal(app.run('state.quotaTasks.size'), 0);
+});

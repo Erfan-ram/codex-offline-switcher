@@ -4,11 +4,13 @@ const byId = (id) => document.getElementById(id);
 const token = document.querySelector('meta[name="codex-token"]').content;
 const state = {
   profiles: [], active: null, selected: null, quota: new Map(), pending: new Set(),
-  refreshing: false, action: null, busy: false,
+  refreshing: false, action: null, busy: false, quotaTasks: new Map(),
+  autoRefresh: true, refreshTimer: null,
 };
 const dialog = byId("action-dialog");
 const locale = "fa-IR";
-const quotaIntervalMs = 30_000;
+const quotaIntervalMs = 60_000;
+const autoRefreshKey = "codex-accounts-auto-refresh";
 const numberFormat = new Intl.NumberFormat(locale);
 const percentFormat = new Intl.NumberFormat(locale, {style: "percent", maximumFractionDigits: 0});
 
@@ -194,7 +196,9 @@ function renderProfiles() {
         quotaCell(profile.name, key));
     });
     rows.append(element("tr", {class: [selected ? "selected" : "", badge ? "has-reset" : ""].join(" ")},
-      element("td", {}, control), ...values,
+      element("td", {}, control, element("button", {type: "button", class: "row-warmup",
+        "data-warmup-profile": profile.name, "aria-label": "وارم‌آپ " + profile.name,
+        title: "ارسال درخواست کوتاه پس از تأیید و تازه‌سازی سهمیه"}, icon("refresh"), "وارم‌آپ")), ...values,
       element("td", {class: "reset-cell"}, resetCell(profile.name))));
   }
   table.append(rows);
@@ -310,22 +314,45 @@ function render() {
   renderDetails();
 }
 
-async function checkQuota(name) {
-  if (state.busy || state.pending.has(name)) return;
+function checkQuota(name) {
+  if (state.pending.has(name)) return state.quotaTasks.get(name);
+  if (state.busy) return;
   const profile = state.profiles.find((item) => item.name === name);
   if (!profile) return;
   state.pending.add(name);
   renderQuota(name);
-  let result;
-  try {
-    result = await request("quota", {body: {name}});
-  } catch (error) {
-    result = {error: error.message};
-  } finally {
-    state.pending.delete(name);
+  const task = (async () => {
+    let result;
+    try {
+      result = await request("quota", {body: {name}});
+    } catch (error) {
+      result = {error: error.message};
+    } finally {
+      state.pending.delete(name);
+      state.quotaTasks.delete(name);
+    }
+    if (state.profiles.some((item) => item.name === name)) state.quota.set(name, result);
+    renderQuota(name);
+  })();
+  state.quotaTasks.set(name, task);
+  return task;
+}
+
+async function refreshActionQuota(name) {
+  // Wait for a read started before the operation, then fetch a fresh result.
+  await state.quotaTasks.get(name);
+  await checkQuota(name);
+}
+
+function setAutoRefresh(enabled, persist = true) {
+  state.autoRefresh = enabled;
+  if (state.refreshTimer !== null) clearInterval(state.refreshTimer);
+  state.refreshTimer = enabled ? setInterval(refreshLimits, quotaIntervalMs) : null;
+  byId("auto-refresh").setAttribute("aria-checked", String(enabled));
+  byId("auto-refresh-status").textContent = enabled ? "روشن" : "خاموش";
+  if (persist) {
+    try { localStorage.setItem(autoRefreshKey, String(enabled)); } catch { /* Keep working without browser storage. */ }
   }
-  if (state.profiles.some((item) => item.name === name)) state.quota.set(name, result);
-  renderQuota(name);
 }
 
 async function refreshLimits() {
@@ -495,8 +522,9 @@ byId("action-form").addEventListener("submit", async (event) => {
   } finally {
     dialogBusy(false);
     if (state.action?.type === "import" && !state.action.preview) byId("dialog-submit").disabled = true;
-    // Preserve visible percentages while checking new or updated profiles.
-    for (const profile of state.profiles) checkQuota(profile.name);
+    // Action updates work even when automatic polling is turned off.
+    if (["warmup", "reset", "refresh-auth"].includes(type)) await refreshActionQuota(name);
+    else for (const profile of state.profiles) checkQuota(profile.name);
   }
 });
 
@@ -520,10 +548,15 @@ document.addEventListener("drop", (event) => {
   previewImport(files[0]);
 });
 byId("search").addEventListener("input", renderProfiles);
+byId("auto-refresh").addEventListener("click", () => setAutoRefresh(!state.autoRefresh));
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   if (!target || target.disabled) return;
   const {view, profile, action} = target.dataset;
+  if (target.dataset.warmupProfile) {
+    if (!state.busy) openDialog("warmup", target.dataset.warmupProfile);
+    return;
+  }
   if (target.dataset.resetProfile) {
     if (!state.busy) openDialog("reset", target.dataset.resetProfile);
     return;
@@ -579,7 +612,8 @@ document.querySelectorAll("[data-action='export-all'], [data-action='import']").
   control.prepend(icon(control.dataset.action === "import" ? "import" : "export"));
 });
 render();
+try { state.autoRefresh = localStorage.getItem(autoRefreshKey) !== "false"; } catch { /* Default to enabled. */ }
+setAutoRefresh(state.autoRefresh, false);
 loadDashboard().then(() => {
   refreshLimits();
-  setInterval(refreshLimits, quotaIntervalMs);
 }).catch((error) => notice(error.message, true));

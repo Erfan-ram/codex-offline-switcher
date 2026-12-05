@@ -40,7 +40,13 @@
             <h1 id="accounts-title">حساب‌ها</h1>
             <p>بین حساب‌های کدکس جابه‌جا شو و سهمیهٔ هر حساب رو ببین.</p>
           </div>
-          <button class="button secondary" id="refresh" data-action="refresh"><span aria-hidden="true">↻</span> به‌روزرسانی سهمیه‌ها</button>
+          <div class="quota-toolbar">
+            <button class="button secondary" id="refresh" data-action="refresh"><span aria-hidden="true">↻</span> به‌روزرسانی سهمیه‌ها</button>
+            <button type="button" class="auto-refresh-toggle" id="auto-refresh" role="switch" aria-checked="true" aria-label="به‌روزرسانی خودکار سهمیه‌ها هر یک دقیقه">
+              <span class="switch-track" aria-hidden="true"><span></span></span>
+              <span>خودکار · هر ۱ دقیقه<small id="auto-refresh-status">روشن</small></span>
+            </button>
+          </div>
         </div>
 
         <div class="overview">
