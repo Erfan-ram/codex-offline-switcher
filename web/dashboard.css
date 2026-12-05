@@ -224,3 +224,20 @@ dialog p { color: var(--subtle); font-size: .92rem; line-height: 1.5; }
 .active-card :is(h2, p), .detail-identity :is(h2, p), .profile-label > * { text-align: right; }
 .dialog-field input[dir="ltr"] { text-align: left; }
 progress { direction: rtl; }
+
+/* Keep profile identity and capacity legible in narrower panels. */
+th:first-child, td:first-child { width: 44%; }
+.profile-label small { direction: ltr; text-align: right; max-width: 100%; }
+.profile-label strong { unicode-bidi: plaintext; }
+.table-quota { display: grid; gap: 7px; max-width: 125px; padding-inline: 6px; }
+.table-quota strong { font-size: .96rem; font-variant-numeric: tabular-nums; }
+.table-quota progress { display: block; width: 100%; height: 5px; }
+.quota-status { font-size: .76rem; line-height: 1.6; display: inline-block; }
+.quota-retry { border: 0; background: transparent; color: #f9b985; text-align: start; padding: 0; cursor: pointer; }
+.quota-retry:hover { text-decoration: underline; }
+.panel-tools { display: flex; flex-wrap: wrap; gap: 9px; align-items: center; }
+@media (max-width: 650px) {
+  th, td { padding: 12px 6px; }
+  th:first-child, td:first-child { width: 45%; padding-inline-start: 10px; }
+  .profile-label small { font-size: .7rem; }
+}

@@ -64,7 +64,7 @@
           <section class="panel profiles" aria-labelledby="profiles-title">
             <div class="panel-header">
               <h2 id="profiles-title">پروفایل‌های ذخیره‌شده</h2>
-              <label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="جست‌وجوی پروفایل‌ها" aria-label="جست‌وجوی پروفایل‌ها"></label>
+              <div class="panel-tools"><label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="جست‌وجوی پروفایل‌ها" aria-label="جست‌وجوی پروفایل‌ها"></label><button class="button compact" data-action="export-all">خروجی همه</button><button class="button compact" data-action="import">ورود ZIP</button></div>
             </div>
             <div id="profile-list"></div>
           </section>
@@ -89,7 +89,7 @@
           <article class="panel transfer-card">
             <span class="summary-icon" aria-hidden="true">↑</span>
             <h2>وارد کردن پروفایل‌ها</h2>
-            <p>یک یا چند پروفایل رو از فایل ZIP برنامه بازیابی کن.</p>
+            <p>فایل ZIP تکی یا گروهی را انتخاب کن؛ نوع آن خودکار تشخیص داده می‌شود.</p>
             <button class="button secondary" data-action="import">انتخاب فایل ZIP</button>
           </article>
         </div>

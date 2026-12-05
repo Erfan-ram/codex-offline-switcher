@@ -80,6 +80,20 @@ function percent(value) {
   return typeof value === "number" ? percentFormat.format(value / 100) : "—";
 }
 
+function quotaCell(name, key) {
+  const quota = state.quota.get(name);
+  const value = quota?.[key]?.remaining;
+  if (typeof value === "number") {
+    return element("div", {class: "table-quota"}, element("strong", {}, percent(value)),
+      element("progress", {max: "100", value, class: value <= 30 ? "low" : "", "aria-label": key === "five_hour" ? "ماندهٔ پنج‌ساعته" : "ماندهٔ هفتگی"}));
+  }
+  const text = state.pending.has(name) ? "در حال بررسی…" : quota?.error ? "نیاز به بررسی" : "بررسی نشده";
+  const label = element("span", {class: "quota-status", title: quota?.error || text}, text);
+  if (quota?.error) return element("button", {type: "button", class: "quota-retry", "data-check-profile": name,
+    title: quota.error}, label);
+  return label;
+}
+
 function renderProfiles() {
   const query = byId("search").value.trim().toLowerCase();
   const filtered = state.profiles.filter((profile) =>
@@ -106,7 +120,7 @@ function renderProfiles() {
     const values = ["five_hour", "weekly"].map((key) => {
       const value = quota?.[key]?.remaining;
       return element("td", {class: typeof value === "number" ? "value" : "value muted", "data-quota": key},
-        percent(value));
+        quotaCell(profile.name, key));
     });
     rows.append(element("tr", {class: selected ? "selected" : ""}, element("td", {}, control), ...values));
   }
@@ -187,7 +201,7 @@ function renderQuota(name) {
     if (row.querySelector("[data-profile]").dataset.profile !== name) continue;
     for (const cell of row.querySelectorAll("[data-quota]")) {
       const value = state.quota.get(name)?.[cell.dataset.quota]?.remaining;
-      cell.textContent = percent(value);
+      cell.replaceChildren(quotaCell(name, cell.dataset.quota));
       cell.classList.toggle("muted", typeof value !== "number");
     }
     break;
@@ -275,17 +289,12 @@ function openDialog(action) {
   setDialogError();
   if (action === "save") fields.append(field("نام پروفایل", nameField(state.active?.name || "")));
   if (action === "import") {
-    const type = element("select", {name: "package_type"},
-      element("option", {value: "single"}, "تک‌پروفایل"), element("option", {value: "group"}, "چند پروفایل"));
-    const label = field("نام پروفایل", nameField());
-    const input = label.querySelector("input");
-    type.addEventListener("change", () => {
-      label.hidden = type.value === "group";
-      input.disabled = label.hidden;
-    });
-    fields.append(field("نوع فایل ZIP", type),
+    const name = nameField();
+    name.required = false;
+    name.placeholder = "برای فایل تک‌پروفایل";
+    fields.append(element("p", {class: "quota-note"}, "نوع بسته خودکار تشخیص داده می‌شود. برای بستهٔ گروهی، نام‌های ذخیره‌شده حفظ می‌شوند."),
       field("فایل ZIP", element("input", {name: "package", type: "file", accept: ".zip,application/zip", required: ""})),
-      label);
+      field("نام پروفایل برای فایل تکی", name));
   }
   dialog.showModal();
   (fields.querySelector("input, select") || dialog.querySelector(".dialog-actions [data-action]")).focus();
@@ -325,9 +334,7 @@ byId("action-form").addEventListener("submit", async (event) => {
       const file = fields.get("package");
       if (!file?.size) throw new Error("یک فایل ZIP انتخاب کن.");
       if (file.size > 32 * 1024 * 1024) throw new Error("یک فایل ZIP کوچک‌تر از ۳۲ مگابایت انتخاب کن.");
-      const singleProfile = fields.get("package_type") === "single";
-      const label = singleProfile ? fields.get("name").trim().toLowerCase() : "";
-      if (singleProfile && !label) throw new Error("نام پروفایل رو وارد کن.");
+      const label = fields.get("name").trim().toLowerCase();
       result = await request("import", {body: file, type: "application/zip", headers: {"X-Profile-Name": label}});
       state.quota.clear();
     } else {
@@ -352,6 +359,7 @@ document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   if (!target || target.disabled) return;
   const {view, profile, action} = target.dataset;
+  if (target.dataset.checkProfile) await checkQuota(target.dataset.checkProfile);
   if (view) showView(view);
   if (profile) {
     state.selected = profile;

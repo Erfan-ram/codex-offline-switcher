@@ -84,6 +84,25 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.request("/api/import", raw=archive)[0], 200)
         self.assertEqual(accounts.read_saved("personal"), self.active)
 
+    def test_import_detects_group_even_when_a_name_is_supplied(self):
+        accounts.save_profile("personal", self.active)
+        status, archive = self.request("/api/export", body={})
+        self.assertEqual(status, 200)
+        status, result = self.request("/api/import", raw=archive, headers={"X-Profile-Name": "ignored"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(result)["kind"], "group")
+        self.assertEqual(set(accounts.profile_ids()), {"personal"})
+
+    def test_import_single_requires_name_and_reports_detected_type(self):
+        accounts.save_profile("personal", self.active)
+        status, archive = self.request("/api/export", body={"name": "personal"})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.request("/api/import", raw=archive)[0], 400)
+        status, result = self.request("/api/import", raw=archive, headers={"X-Profile-Name": "personal"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(result)["kind"], "single")
+        self.assertEqual(accounts.read_saved("personal"), self.active)
+
     def test_switch_uses_existing_backup_and_active_account_logic(self):
         other = b'{"tokens":{"account_id":"other-account","access_token":"other-secret"}}'
         accounts.save_profile("work", other)

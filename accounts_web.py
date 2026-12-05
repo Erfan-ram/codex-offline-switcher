@@ -14,6 +14,7 @@ import sys
 import tempfile
 from threading import Lock, Thread
 import webbrowser
+import zipfile
 
 import codex_accounts as accounts
 
@@ -289,11 +290,18 @@ class DashboardHandler(BaseHTTPRequestHandler):
         with tempfile.TemporaryDirectory(prefix="codex-import-") as directory:
             path = Path(directory) / "accounts.zip"
             accounts.write_private(path, contents)
-            if name:
-                saved = [accounts.save_profile(name, accounts.read_package(path))]
-            else:
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    grouped = "profiles.json" in archive.namelist()
+            except zipfile.BadZipFile:
+                raise DashboardError("فایل انتخاب‌شده یک ZIP معتبر نیست.") from None
+            if grouped:
                 saved = accounts.import_all(path)
-        return {"imported": len(saved)}
+            else:
+                if not name:
+                    raise DashboardError("فایل تک‌پروفایل شناسایی شد. نام پروفایل را وارد کن.")
+                saved = [accounts.save_profile(name, accounts.read_package(path))]
+        return {"imported": len(saved), "kind": "group" if grouped else "single"}
 
     def download_package(self, name):
         with tempfile.TemporaryDirectory(prefix="codex-export-") as directory:

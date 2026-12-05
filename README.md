@@ -18,6 +18,8 @@ On Windows, use `py -3 codex_accounts.py --web`. The dashboard opens in your bro
 
 The Persian dashboard bundles the [Vazirmatn](https://github.com/rastikerdar/vazirmatn) font under the [SIL Open Font License](web/fonts/OFL.txt). Its **حالت ترمینال** button opens the account menu in Command Prompt on Windows, Terminal on macOS, or an available graphical terminal emulator on Linux.
 
+The profile table shows quota progress bars and distinguishes pending checks from errors. Use **خروجی همه** above the table for a group ZIP, or **خروجی ZIP** in profile details for a single account. **ورود ZIP** detects single and group packages automatically. A single-account package requires a profile name, while a group package retains its saved names.
+
 ### Terminal
 
 On Windows, run:
