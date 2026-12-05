@@ -19,7 +19,6 @@ import webbrowser
 import zipfile
 import uuid
 import urllib.error
-import urllib.request
 
 import codex_accounts as accounts
 import auth_recovery
@@ -44,6 +43,7 @@ ACTION_ERRORS = {
     "/api/quota": "سهمیهٔ این پروفایل قابل دریافت نیست.",
     "/api/warmup": "درخواست وارم‌آپ انجام نشد. سهمیه و اعتبار ورود حساب را بررسی کن.",
     "/api/refresh-auth": "تازه‌سازی ورود انجام نشد؛ پروفایل حذف نشده است.",
+    "/api/reset-options": "گرفتن فهرست اعتبارهای ریست ممکن نشد.",
     "/api/remove": "حذف پروفایل ممکن نشد.",
     "/api/save": "ذخیرهٔ حساب فعال ممکن نشد.",
     "/api/sign-out": "خروج از حساب ممکن نشد.",
@@ -110,10 +110,15 @@ def dashboard():
     } if active else None}
 
 
-def quota_for(name, *, allow_refresh=True):
+def profile_fingerprint(name):
     fingerprint = accounts.profile_ids().get(name)
     if fingerprint is None:
         raise DashboardError("این پروفایل دیگه ذخیره نیست.")
+    return fingerprint
+
+
+def quota_for(name, *, allow_refresh=True):
+    fingerprint = profile_fingerprint(name)
     active = active_credentials()
     source = active if active and accounts.identity(active) == fingerprint else accounts.read_saved(name)
     quota = accounts.account_quota(name, fingerprint, active)
@@ -275,26 +280,38 @@ def warmup_request(tokens):
     raise DashboardError("پایان موفق وارم‌آپ تأیید نشد؛ قبل از تلاش بعدی سهمیه را بررسی کن.")
 
 
-def consume_reset(name, request_id):
+def reset_options(name):
+    tokens = accounts.usage_tokens(name, profile_fingerprint(name), active_credentials())
+    result = accounts.fetch_usage("rate-limit-reset-credits", tokens)
+    if not isinstance(result, dict) or not isinstance(result.get("credits"), list):
+        raise DashboardError("فهرست اعتبارهای ریست از کدکس دریافت نشد.")
+    credits = []
+    for credit in result["credits"]:
+        if not isinstance(credit, dict) or credit.get("status") != "available":
+            continue
+        credit_id = credit.get("id")
+        if not isinstance(credit_id, str) or not credit_id.strip() or len(credit_id) > 256:
+            continue
+        credits.append({"id": credit_id, **{
+            key: credit[key][:160] if isinstance(credit.get(key), str) else None
+            for key in ("title", "expires_at")
+        }})
+    return {"credits": credits}
+
+
+def consume_reset(name, request_id, credit_id=None):
     try:
         uuid.UUID(request_id)
     except (ValueError, TypeError, AttributeError):
         raise DashboardError("شناسهٔ درخواست ریست معتبر نیست.") from None
-    fingerprint = accounts.profile_ids().get(name)
-    if fingerprint is None:
-        raise DashboardError("این پروفایل پیدا نشد.")
-    active = active_credentials()
-    data = active if active and accounts.identity(active) == fingerprint else accounts.read_saved(name)
-    tokens = json.loads(data)["tokens"]
-    request = urllib.request.Request(
-        "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
-        data=json.dumps({"redeem_request_id": request_id}).encode(),
-        headers={"Authorization": "Bearer " + tokens["access_token"],
-                 "ChatGPT-Account-Id": tokens["account_id"], "Content-Type": "application/json",
-                 "Accept": "application/json"}, method="POST")
+    tokens = accounts.usage_tokens(name, profile_fingerprint(name), active_credentials())
+    payload = {"redeem_request_id": request_id}
+    if credit_id is not None:
+        if not isinstance(credit_id, str) or not credit_id.strip() or len(credit_id) > 256:
+            raise DashboardError("اعتبار ریست معتبر نیست.")
+        payload["credit_id"] = credit_id
     try:
-        with urllib.request.build_opener(accounts.NoRedirect()).open(request, timeout=12) as response:
-            result = json.load(response)
+        result = accounts.fetch_usage("rate-limit-reset-credits/consume", tokens, payload=payload)
     except urllib.error.HTTPError as error:
         if error.code == 401:
             raise DashboardError("برای ریست، دوباره وارد این حساب شو.") from None
@@ -459,9 +476,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         self.server.restart_requested = result["updated"]
                 elif self.path == "/api/quota":
                     result = quota_for(name)
+                elif self.path == "/api/reset-options":
+                    result = reset_options(name)
                 elif self.path == "/api/reset":
                     with self.server.actions:
-                        result = consume_reset(name, body.get("request_id"))
+                        result = consume_reset(name, body.get("request_id"), body.get("credit"))
                 elif self.path == "/api/warmup":
                     with self.server.actions:
                         now = time.monotonic()

@@ -358,6 +358,21 @@ class DashboardTests(unittest.TestCase):
             result = accounts_web.warmup_request(json.loads(self.active)["tokens"])
         self.assertFalse(result["web_search"])
 
+    def test_reset_options_only_disclose_available_reset_details(self):
+        accounts.save_profile("personal", self.active)
+        upstream = {"available_count": 1, "credits": [
+            {"id": "credit-1", "status": "available", "title": "Full reset",
+             "expires_at": "2026-12-15T00:00:00Z", "profile_user_id": "private-referrer"},
+            {"id": "credit-2", "status": "redeemed"},
+        ]}
+        with patch.object(accounts, "fetch_usage", return_value=upstream) as fetch:
+            status, body = self.request("/api/reset-options", body={"name": "personal"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["credits"], [
+            {"id": "credit-1", "title": "Full reset", "expires_at": "2026-12-15T00:00:00Z"},
+        ])
+        fetch.assert_called_once_with("rate-limit-reset-credits", json.loads(self.active)["tokens"])
+
     def test_reset_requires_valid_request_and_posts_once_with_same_id(self):
         accounts.save_profile("personal", self.active)
         self.assertEqual(self.request("/api/reset", body={"name": "personal"})[0], 400)
@@ -365,13 +380,13 @@ class DashboardTests(unittest.TestCase):
         from unittest.mock import MagicMock
         opener = MagicMock()
         opener.open.return_value.__enter__.return_value = BytesIO(b'{"code":"reset"}')
-        with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
-            status, result = self.request("/api/reset", body={"name": "personal", "request_id": request_id})
+        with patch.object(accounts.urllib.request, "build_opener", return_value=opener):
+            status, result = self.request("/api/reset", body={"name": "personal", "request_id": request_id, "credit": "chosen-credit"})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(result)["code"], "reset")
         sent = opener.open.call_args.args[0]
-        self.assertEqual(sent.method, "POST")
-        self.assertEqual(json.loads(sent.data), {"redeem_request_id": request_id})
+        self.assertEqual(sent.get_method(), "POST")
+        self.assertEqual(json.loads(sent.data), {"redeem_request_id": request_id, "credit_id": "chosen-credit"})
         self.assertTrue(sent.full_url.endswith("/rate-limit-reset-credits/consume"))
         opener.open.assert_called_once()
 

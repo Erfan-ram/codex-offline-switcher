@@ -34,6 +34,8 @@ Every dashboard quota check, whether manual or automatic, attempts one direct re
 
 Drop one single-account or group ZIP anywhere on the dashboard, or choose it through **ورود ZIP**. The dashboard verifies the package and previews its profile names, emails and plans when available. Nothing is imported until you choose **تأیید و ذخیره**. Single-account packages let you choose the profile name; group packages keep their names and resolve conflicts using the existing import rules. Cancel to leave saved profiles unchanged.
 
+The account table shows how many banked usage resets remain. Select a profile and choose **ریست سهمیه** to review and redeem one available reset. The dashboard checks that account's limits and reset count again after redemption. [OpenAI's guide to banked resets](https://help.openai.com/en/articles/20001498-how-resets-work-in-codex) explains which limits are eligible.
+
 ### Terminal
 
 On Windows, run:

@@ -401,6 +401,34 @@ function setDialogError(message = "") {
   byId("dialog-error").hidden = !message;
 }
 
+async function loadResetOptions(action) {
+  const fields = byId("dialog-fields");
+  const submit = byId("dialog-submit");
+  submit.disabled = true;
+  fields.replaceChildren(element("p", {role: "status"}, "در حال دریافت اعتبارهای ریست…"));
+  try {
+    const {credits} = await request("reset-options", {body: {name: action.name}});
+    if (!dialog.open || state.action !== action) return;
+    if (!credits.length) {
+      fields.replaceChildren(element("p", {role: "status"}, "اعتبار قابل استفاده‌ای برای این حساب پیدا نشد."));
+      return;
+    }
+    const options = credits.map((credit, index) => {
+      const title = credit.title || `اعتبار ریست ${numberFormat.format(index + 1)}`;
+      const expires = credit.expires_at ? new Date(credit.expires_at) : null;
+      const expiration = expires && Number.isFinite(expires.getTime())
+        ? " · انقضا: " + expires.toLocaleString(locale, {dateStyle: "medium", timeStyle: "short"}) : "";
+      return element("option", {value: credit.id}, title + expiration);
+    });
+    fields.replaceChildren(field("اعتبار ریست", element("select", {name: "credit"}, ...options)));
+    submit.disabled = false;
+  } catch (error) {
+    if (!dialog.open || state.action !== action) return;
+    fields.replaceChildren();
+    setDialogError(error.message);
+  }
+}
+
 function openDialog(action, targetName = state.selected) {
   const name = targetName;
   const settings = {
@@ -415,11 +443,11 @@ function openDialog(action, targetName = state.selected) {
     "sign-out": ["از حساب فعال روی این دستگاه خارج می‌شی؟", "اول کارهات رو ذخیره کن. ممکنه برنامه‌های کدکس و VS Code بسته بشن. پروفایل‌های ذخیره‌شده همچنان در دسترس هستن.", "خروج از حساب"],
   };
   const [title, description, submit] = settings[action];
-  state.action = {type: action, name, request_id: action === "reset" ? crypto.randomUUID() : undefined};
+  state.action = {type: action, name, attempts: action === "reset" ? new Map() : undefined};
   byId("dialog-title").textContent = title;
   byId("dialog-description").textContent = description;
   byId("dialog-submit").textContent = submit;
-  byId("dialog-submit").className = ["remove", "sign-out"].includes(action) ? "button danger" : "button primary";
+  byId("dialog-submit").className = ["remove", "sign-out", "reset"].includes(action) ? "button danger" : "button primary";
   const fields = byId("dialog-fields");
   fields.replaceChildren();
   setDialogError();
@@ -448,6 +476,7 @@ function openDialog(action, targetName = state.selected) {
   }
   dialog.showModal();
   (fields.querySelector("input, select") || dialog.querySelector(".dialog-actions [data-action]")).focus();
+  if (action === "reset") loadResetOptions(state.action);
 }
 
 async function previewImport(file) {
@@ -513,7 +542,7 @@ async function download(name = "") {
 
 function dialogBusy(busy) {
   state.busy = busy;
-  dialog.querySelectorAll("button").forEach((control) => { control.disabled = busy; });
+  dialog.querySelectorAll("button, select").forEach((control) => { control.disabled = busy; });
 }
 
 async function checkAppUpdate() {
@@ -558,8 +587,8 @@ async function reconnectAfterUpdate() {
 
 byId("action-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (state.busy) return;
-  const {type, name} = state.action;
+  if (state.busy || byId("dialog-submit").disabled) return;
+  const {type, name, attempts} = state.action;
   const fields = new FormData(event.currentTarget);
   setDialogError();
   dialogBusy(true);
@@ -572,6 +601,11 @@ byId("action-form").addEventListener("submit", async (event) => {
       if (result.updated) await reconnectAfterUpdate();
       else notice(result.message);
       return;
+    } else if (type === "reset") {
+      const credit = fields.get("credit");
+      if (!credit) throw new Error("اعتبار ریست رو انتخاب کن.");
+      if (!attempts.has(credit)) attempts.set(credit, crypto.randomUUID());
+      result = await request("reset", {body: {name, credit, request_id: attempts.get(credit)}});
     } else if (type === "import") {
       const file = state.action.file;
       if (!state.action.preview) throw new Error("اول منتظر بررسی فایل بمان.");
@@ -581,8 +615,7 @@ byId("action-form").addEventListener("submit", async (event) => {
       if (state.action.preview.kind === "single" && !label) throw new Error("نام پروفایل را وارد کن.");
       result = await request("import", {body: file, type: "application/zip", headers: {"X-Profile-Name": label}});
     } else {
-      result = await request(type, {body: {name: type === "save" ? fields.get("name") : (name || ""),
-        ...(type === "reset" ? {request_id: state.action.request_id} : {})}});
+      result = await request(type, {body: {name: type === "save" ? fields.get("name") : (name || "")}});
       if (type === "remove") state.quota.delete(name);
     }
     dialog.close();

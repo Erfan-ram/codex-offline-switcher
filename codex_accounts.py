@@ -506,13 +506,18 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def fetch_usage(endpoint, tokens):
+def fetch_usage(endpoint, tokens, *, payload=None):
     url = "https://chatgpt.com/backend-api/wham/" + endpoint
-    request = urllib.request.Request(url, headers={
+    headers = {
         "Authorization": "Bearer " + tokens["access_token"],
         "ChatGPT-Account-Id": tokens["account_id"],
         "Accept": "application/json",
-    })
+    }
+    body = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(payload).encode()
+    request = urllib.request.Request(url, data=body, headers=headers)
     with urllib.request.build_opener(NoRedirect()).open(request, timeout=8) as response:
         return json.load(response)
 
@@ -581,10 +586,16 @@ def quota_profiles():
         yield name, fingerprint, active
 
 
+def usage_tokens(name, fingerprint, active):
+    data = active if active and identity(active) == fingerprint else read_saved(name)
+    if identity(data) != fingerprint:
+        raise ValueError("Saved authentication belongs to a different account.")
+    return json.loads(data)["tokens"]
+
+
 def account_quota(name, fingerprint, active):
     try:
-        data = active if active and identity(active) == fingerprint else read_saved(name)
-        tokens = json.loads(data)["tokens"]
+        tokens = usage_tokens(name, fingerprint, active)
         usage = fetch_usage("usage", tokens)
         if usage.get("account_id") not in (None, tokens["account_id"]):
             return {"error": "Service returned a different account."}
