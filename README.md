@@ -20,6 +20,10 @@ The Persian dashboard bundles the [Vazirmatn](https://github.com/rastikerdar/vaz
 
 The profile table shows quota progress bars and distinguishes pending checks from errors. Use **خروجی همه** above the table for a group ZIP, or **خروجی ZIP** in profile details for a single account. **ورود ZIP** detects single and group packages automatically. A single-account package requires a profile name, while a group package retains its saved names.
 
+Use **ذخیرهٔ ورود فعلی** on the home page to save the account already signed into Codex, including an account that has no saved profile yet. The active-account card also offers a save button for an unsaved account. This copies the existing file-backed credentials without starting a login or changing the active account.
+
+Drop one single-account or group ZIP anywhere on the dashboard, or choose it through **ورود ZIP**. The dashboard verifies the package and previews its profile names, emails and plans when available. Nothing is imported until you choose **تأیید و ذخیره**. Single-account packages let you choose the profile name; group packages keep their names and resolve conflicts using the existing import rules. Cancel to leave saved profiles unchanged.
+
 ### Terminal
 
 On Windows, run:

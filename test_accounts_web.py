@@ -103,6 +103,58 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(json.loads(result)["kind"], "single")
         self.assertEqual(accounts.read_saved("personal"), self.active)
 
+    def test_unsaved_active_account_can_be_saved_from_dashboard(self):
+        status, content = self.request("/api/dashboard")
+        self.assertEqual(status, 200)
+        self.assertIsNone(json.loads(content)["active"]["name"])
+        self.assertNotIn(b"sample-secret", content)
+        self.assertEqual(accounts.profile_ids(), {})
+        self.assertEqual(self.request("/api/save", body={"name": "current"})[0], 200)
+        self.assertEqual(accounts.read_saved("current"), self.active)
+        self.assertEqual(accounts.read_active()[1], self.active)
+
+    def test_import_previews_single_and_group_without_saving(self):
+        import base64
+        claims = {"email": "example@example.test", "https://api.openai.com/auth": {"chatgpt_plan_type": "plus"}}
+        encoded = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+        data = json.dumps({"tokens": {"account_id": "preview-account", "access_token": "preview-secret",
+                                     "id_token": "header." + encoded + ".signature"}}).encode()
+        accounts.save_profile("preview", data)
+        other = b'{"tokens":{"account_id":"second","access_token":"second-secret"}}'
+        accounts.save_profile("second", other)
+        single = self.request("/api/export", body={"name": "preview"})[1]
+        group = self.request("/api/export", body={})[1]
+        for name in ("preview", "second"):
+            self.assertEqual(self.request("/api/remove", body={"name": name})[0], 200)
+        for kind, archive, count in (("single", single, 1), ("group", group, 2)):
+            with self.subTest(kind=kind):
+                status, result = self.request("/api/import-preview", raw=archive)
+                self.assertEqual(status, 200)
+                payload = json.loads(result)
+                self.assertEqual(payload["kind"], kind)
+                self.assertEqual(len(payload["profiles"]), count)
+                self.assertEqual(payload["profiles"][0]["email"], claims["email"])
+                self.assertEqual(payload["profiles"][0]["plan"], "plus")
+                self.assertNotIn(b"secret", result)
+                self.assertNotIn(b"id_token", result)
+                self.assertEqual(accounts.profile_ids(), {})
+                self.assertEqual(accounts.read_active()[1], self.active)
+        accounts.save_profile("existing", data)
+        status, content = self.request("/api/import-preview", raw=single)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(content)["profiles"][0]["existing"], "existing")
+
+    def test_preview_rejects_corrupt_zip_and_hash_without_saving(self):
+        self.assertEqual(self.request("/api/import-preview", raw=b"not a zip")[0], 400)
+        accounts.save_profile("personal", self.active)
+        archive = self.request("/api/export", body={"name": "personal"})[1]
+        damaged = BytesIO()
+        with ZipFile(BytesIO(archive)) as source, ZipFile(damaged, "w") as destination:
+            for entry in source.infolist():
+                destination.writestr(entry.filename, b"{}" if entry.filename == "auth.json" else source.read(entry))
+        self.assertEqual(self.request("/api/import-preview", raw=damaged.getvalue())[0], 400)
+        self.assertEqual(accounts.read_saved("personal"), self.active)
+
     def test_reset_requires_valid_request_and_posts_once_with_same_id(self):
         accounts.save_profile("personal", self.active)
         self.assertEqual(self.request("/api/reset", body={"name": "personal"})[0], 400)

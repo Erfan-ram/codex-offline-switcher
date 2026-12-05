@@ -34,6 +34,7 @@ ACTION_ERRORS = {
     "/api/dashboard": "بارگیری پروفایل‌ها از دیتابیس ممکن نشد.",
     "/api/export": "ساخت فایل خروجی ممکن نشد.",
     "/api/import": "فایل ZIP خوانده نشد. نوع فایل و سالم بودنش رو بررسی کن.",
+    "/api/import-preview": "پیش‌نمایش ZIP ممکن نشد. نوع فایل و صحت اطلاعاتش را بررسی کن.",
     "/api/quota": "سهمیهٔ این پروفایل قابل دریافت نیست.",
     "/api/remove": "حذف پروفایل ممکن نشد.",
     "/api/save": "ذخیرهٔ حساب فعال ممکن نشد.",
@@ -285,11 +286,14 @@ class DashboardHandler(BaseHTTPRequestHandler):
         if not self.authorized(post=True, api=True):
             return
         try:
-            if self.path == "/api/import":
+            if self.path in ("/api/import", "/api/import-preview"):
                 contents = self.request_body("application/zip", MAX_UPLOAD)
                 name = self.headers.get("X-Profile-Name", "")
-                with self.server.actions:
-                    result = self.import_package(contents, name)
+                if self.path == "/api/import-preview":
+                    result = self.preview_package(contents)
+                else:
+                    with self.server.actions:
+                        result = self.import_package(contents, name)
             else:
                 body = json.loads(self.request_body("application/json", 4096))
                 if not isinstance(body, dict) or not isinstance(body.get("name", ""), str):
@@ -329,6 +333,25 @@ class DashboardHandler(BaseHTTPRequestHandler):
             open_terminal()
             return {"message": "ترمینال کدکس باز شد."}
         raise DashboardError("درخواست معتبر نیست.")
+
+    def preview_package(self, contents):
+        with tempfile.TemporaryDirectory(prefix="codex-preview-") as directory:
+            path = Path(directory) / "accounts.zip"
+            accounts.write_private(path, contents)
+            try:
+                with zipfile.ZipFile(path) as archive:
+                    grouped = "profiles.json" in archive.namelist()
+            except zipfile.BadZipFile:
+                raise DashboardError("فایل ZIP معتبر نیست.") from None
+            records = accounts.read_group(path) if grouped else {"": accounts.read_package(path)}
+            existing = accounts.profile_ids()
+            profiles = []
+            for name, data in records.items():
+                email, plan = accounts.credential_labels(data)
+                fingerprint = accounts.identity(data)
+                saved = next((label for label, value in existing.items() if value == fingerprint), None)
+                profiles.append({"name": name, "email": email, "plan": plan, "existing": saved})
+        return {"kind": "group" if grouped else "single", "profiles": profiles}
 
     def import_package(self, contents, name):
         with tempfile.TemporaryDirectory(prefix="codex-import-") as directory:

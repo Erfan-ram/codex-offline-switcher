@@ -28,7 +28,7 @@
   <main>
     <header class="topbar">
       <span class="topbar-title">فضای کار <span>/</span> <strong id="breadcrumb">حساب‌ها</strong></span>
-      <button class="button primary" data-action="save"><span aria-hidden="true">+</span> ذخیرهٔ حساب فعال</button>
+      <button class="button primary" data-action="save"><span aria-hidden="true">+</span> ذخیرهٔ ورود فعلی</button>
     </header>
 
     <div class="workspace">
@@ -50,6 +50,7 @@
               <div class="active-label"><span></span> حساب فعال</div>
               <h2 id="active-name" dir="auto">در حال بارگیری…</h2>
               <p id="active-description" dir="auto"></p>
+              <button class="button compact" id="save-unsaved" data-action="save" hidden>ذخیرهٔ این حساب در پروفایل‌ها</button>
               <button class="button compact" id="sign-out" data-action="sign-out" hidden>خروج از حساب روی این دستگاه</button>
             </div>
           </article>
@@ -66,6 +67,7 @@
               <h2 id="profiles-title">پروفایل‌های ذخیره‌شده</h2>
               <div class="panel-tools"><label class="search-field"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="جست‌وجوی پروفایل‌ها" aria-label="جست‌وجوی پروفایل‌ها"></label><button class="button compact" data-action="export-all">خروجی همه</button><button class="button compact" data-action="import">ورود ZIP</button></div>
             </div>
+            <p class="drop-hint">فایل ZIP تکی یا گروهی را هر جای صفحه بینداز؛ قبل از ذخیره، مشخصات حساب‌ها نمایش داده می‌شود.</p>
             <div id="profile-list"></div>
           </section>
           <section id="detail" class="panel detail" aria-label="جزئیات پروفایل"></section>

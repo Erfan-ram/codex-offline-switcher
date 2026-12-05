@@ -302,7 +302,8 @@ function render() {
     ? [state.active.email, state.active.plan].filter(Boolean).join(" · ") || "در این دستگاه وارد شدی"
     : "برای ذخیرهٔ حساب فعال، در کدکس وارد شو.";
   byId("sign-out").hidden = !state.active;
-  document.querySelector('[data-action="save"]').disabled = !state.active;
+  document.querySelectorAll('[data-action="save"]').forEach((control) => { control.disabled = !state.active; });
+  byId("save-unsaved").hidden = !state.active || Boolean(state.active.name);
   byId("export-all").disabled = !state.profiles.length;
   renderProfiles();
   renderDetails();
@@ -359,7 +360,7 @@ function openDialog(action, targetName = state.selected) {
   const settings = {
     reset: ["سهمیهٔ «" + name + "» ریست شود؟", "با تأیید، یک اعتبار ریست این اکانت مصرف می‌شود و بازه‌های واجد شرایط بازنشانی می‌شوند.", "مصرف یک اعتبار و ریست"],
     save: ["ذخیرهٔ پروفایل فعال", "حساب فعال کدکس رو روی همین دستگاه ذخیره کن.", "ذخیرهٔ پروفایل"],
-    import: ["وارد کردن پروفایل‌ها", "فایل ZIP خروجی برنامه رو انتخاب کن.", "وارد کردن ZIP"],
+    import: ["وارد کردن پروفایل‌ها", "فایل ZIP را انتخاب کن یا روی صفحه بینداز. ابتدا مشخصات حساب‌ها را بررسی کن.", "تأیید و ذخیره"],
     switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهات رو ذخیره کن. برنامه‌های کدکس و VS Code ممکنه موقع تعویض حساب بسته بشن.", "تعویض حساب"],
     remove: [`پروفایل «${name}» حذف بشه؟`, "یک نسخه برای بازیابی روی دستگاه می‌مونه. حساب فعال کدکس به کارش ادامه می‌ده.", "حذف پروفایل"],
     "sign-out": ["از حساب فعال روی این دستگاه خارج می‌شی؟", "اول کارهات رو ذخیره کن. ممکنه برنامه‌های کدکس و VS Code بسته بشن. پروفایل‌های ذخیره‌شده همچنان در دسترس هستن.", "خروج از حساب"],
@@ -374,16 +375,69 @@ function openDialog(action, targetName = state.selected) {
   fields.replaceChildren();
   setDialogError();
   if (action === "save") fields.append(field("نام پروفایل", nameField(state.active?.name || "")));
+  if (action === "save" && state.active) {
+    fields.prepend(element("p", {class: "import-identity", dir: "auto"},
+      [state.active.email, state.active.plan].filter(Boolean).join(" · ") || "حساب واردشدهٔ این دستگاه"));
+  }
   if (action === "import") {
     const name = nameField();
     name.required = false;
     name.placeholder = "برای فایل تک‌پروفایل";
-    fields.append(element("p", {class: "quota-note"}, "نوع بسته خودکار تشخیص داده می‌شود. برای بستهٔ گروهی، نام‌های ذخیره‌شده حفظ می‌شوند."),
+    fields.append(element("p", {class: "quota-note"}, "تا قبل از تأیید، پروفایلی ذخیره نمی‌شود."),
       field("فایل ZIP", element("input", {name: "package", type: "file", accept: ".zip,application/zip", required: ""})),
       field("نام پروفایل برای فایل تکی", name));
+    fields.querySelector('[name="package"]').addEventListener("change", (event) => previewImport(event.target.files[0]));
+    byId("dialog-submit").disabled = true;
+  } else {
+    byId("dialog-submit").disabled = false;
   }
   dialog.showModal();
   (fields.querySelector("input, select") || dialog.querySelector(".dialog-actions [data-action]")).focus();
+}
+
+async function previewImport(file) {
+  const action = state.action;
+  if (state.busy || action?.type !== "import") return;
+  action.file = file;
+  action.preview = null;
+  byId("dialog-submit").disabled = true;
+  byId("dialog-fields").querySelector(".import-preview")?.remove();
+  setDialogError();
+  if (!file) return;
+  try {
+    if (!file.name.toLowerCase().endsWith(".zip") || !file.size || file.size > 32 * 1024 * 1024) {
+      throw new Error("یک فایل ZIP معتبر و کوچک‌تر از ۳۲ مگابایت انتخاب کن.");
+    }
+    byId("dialog-description").textContent = "در حال بررسی فایل و صحت اطلاعات…";
+    const result = await request("import-preview", {body: file, type: "application/zip"});
+    if (state.action !== action || action.file !== file || !dialog.open) return;
+    action.preview = result;
+    const preview = element("div", {class: "import-preview"});
+    preview.append(element("strong", {}, result.kind === "group"
+      ? numberFormat.format(result.profiles.length) + " پروفایل در بستهٔ گروهی" : "بستهٔ تک‌پروفایل"));
+    for (const profile of result.profiles) {
+      preview.append(element("div", {class: "import-identity"},
+        element("strong", {dir: "auto"}, profile.name || profile.existing || "حساب جدید"),
+        element("span", {dir: "auto"}, profile.email || "ایمیل در فایل موجود نیست"),
+        element("small", {}, [profile.plan, profile.existing ? "ذخیره‌شده با نام " + profile.existing : "پروفایل جدید"].filter(Boolean).join(" · "))));
+    }
+    byId("dialog-fields").append(preview);
+    const name = byId("dialog-fields").querySelector('[name="name"]');
+    name.disabled = result.kind === "group";
+    name.closest("label").hidden = name.disabled;
+    if (!name.disabled && !name.value) {
+      const profile = result.profiles[0];
+      name.value = profile.existing || (profile.email || "account").split("@")[0].toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "-").slice(0, 40);
+    }
+    byId("dialog-description").textContent = "مشخصات را بررسی کن و برای ذخیره، تأیید را بزن.";
+    byId("dialog-submit").disabled = false;
+  } catch (error) {
+    if (state.action === action && action.file === file) {
+      setDialogError(error.message);
+      byId("dialog-description").textContent = "بررسی فایل موفق نبود؛ فایل دیگری انتخاب کن.";
+    }
+  }
 }
 
 async function download(name = "") {
@@ -417,10 +471,12 @@ byId("action-form").addEventListener("submit", async (event) => {
   try {
     let result;
     if (type === "import") {
-      const file = fields.get("package");
+      const file = state.action.file;
+      if (!state.action.preview) throw new Error("اول منتظر بررسی فایل بمان.");
       if (!file?.size) throw new Error("یک فایل ZIP انتخاب کن.");
       if (file.size > 32 * 1024 * 1024) throw new Error("یک فایل ZIP کوچک‌تر از ۳۲ مگابایت انتخاب کن.");
-      const label = fields.get("name").trim().toLowerCase();
+      const label = state.action.preview.kind === "group" ? "" : (fields.get("name") || "").trim().toLowerCase();
+      if (state.action.preview.kind === "single" && !label) throw new Error("نام پروفایل را وارد کن.");
       result = await request("import", {body: file, type: "application/zip", headers: {"X-Profile-Name": label}});
     } else {
       result = await request(type, {body: {name: type === "save" ? fields.get("name") : (name || ""),
@@ -435,12 +491,31 @@ byId("action-form").addEventListener("submit", async (event) => {
     else notice(error.message, true);
   } finally {
     dialogBusy(false);
+    if (state.action?.type === "import" && !state.action.preview) byId("dialog-submit").disabled = true;
     // Preserve visible percentages while checking new or updated profiles.
     for (const profile of state.profiles) checkQuota(profile.name);
   }
 });
 
 dialog.addEventListener("cancel", (event) => { if (state.busy) event.preventDefault(); });
+document.addEventListener("dragover", (event) => {
+  if (!Array.from(event.dataTransfer?.types || []).includes("Files")) return;
+  event.preventDefault();
+  if (!state.busy) document.body.classList.add("file-drag");
+});
+document.addEventListener("dragleave", (event) => {
+  if (!event.relatedTarget) document.body.classList.remove("file-drag");
+});
+document.addEventListener("drop", (event) => {
+  event.preventDefault();
+  document.body.classList.remove("file-drag");
+  if (state.busy) return;
+  const files = Array.from(event.dataTransfer?.files || []);
+  if (files.length !== 1) { notice("هر بار یک فایل ZIP تکی یا گروهی بینداز.", true); return; }
+  if (dialog.open) dialog.close();
+  openDialog("import");
+  previewImport(files[0]);
+});
 byId("search").addEventListener("input", renderProfiles);
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
