@@ -296,3 +296,28 @@ tr.has-reset .avatar { border-color: #7bdbac88; box-shadow: 0 0 16px #65e4ab20; 
 [class*="quota-"] > progress::-webkit-progress-bar { background: color-mix(in srgb, var(--quota-color) 16%, #15201a); border-radius: 10px; }
 [class*="quota-"] > progress::-webkit-progress-value { background: var(--quota-color); border-radius: 10px; }
 [class*="quota-"] > progress::-moz-progress-bar { background: var(--quota-color); border-radius: 10px; }
+/* The last column owns reset credits; quota columns keep a steady width. */
+.profiles th:first-child, .profiles td:first-child { width: 36%; }
+.profiles th:last-child, .profiles td:last-child { width: 16%; text-align: center; }
+.reset-cell .reset-badge { margin: 0; white-space: nowrap; font-size: .68rem; padding: 5px 8px; }
+.reset-empty { color: var(--subtle); font-size: .76rem; }
+.quota-full { --quota-start: #16a766; --quota-end: #72f2b5; }
+.quota-healthy { --quota-start: #54af81; --quota-end: #a4e8bd; }
+.quota-moderate { --quota-start: #c4a748; --quota-end: #f5df90; }
+.quota-low { --quota-start: #d67c40; --quota-end: #ffc38b; }
+.quota-critical { --quota-start: #c94765; --quota-end: #ff9b9e; }
+[class*="quota-"] > progress::-webkit-progress-value {
+  background: linear-gradient(90deg, var(--quota-start), var(--quota-color) 55%, var(--quota-end));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--quota-color) 22%, transparent);
+}
+[class*="quota-"] > progress::-moz-progress-bar {
+  background: linear-gradient(90deg, var(--quota-start), var(--quota-color) 55%, var(--quota-end));
+}
+.table-quota { background: linear-gradient(145deg, color-mix(in srgb, var(--quota-color) 5%, transparent), transparent); }
+tr.has-reset { background: linear-gradient(110deg, #17241f 0%, #20392e 40%, #234237 60%, #17241f 100%); background-size: 240% 100%; }
+tr.has-reset.selected { background: linear-gradient(110deg, #22372c 0%, #2c4937 40%, #2a5141 60%, #22372c 100%); background-size: 240% 100%; }
+@media (max-width: 650px) {
+  .profiles th:first-child, .profiles td:first-child { width: 34%; }
+  .profiles th:last-child, .profiles td:last-child { width: 17%; padding-inline: 4px; }
+  .reset-cell .reset-badge { white-space: normal; padding: 4px 5px; font-size: .62rem; }
+}

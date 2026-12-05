@@ -110,6 +110,13 @@ function resetBadge(name) {
     : null;
 }
 
+function resetCell(name) {
+  const badge = resetBadge(name);
+  if (badge) return badge;
+  const credits = state.quota.get(name)?.credits;
+  return element("span", {class: "reset-empty"}, credits === 0 ? "ندارد" : "—");
+}
+
 function quotaCell(name, key) {
   const quota = state.quota.get(name);
   const value = quota?.[key]?.remaining;
@@ -143,7 +150,7 @@ function renderProfiles() {
   }
 
   const table = element("table", {"aria-label": "پروفایل‌های ذخیره‌شده"});
-  const headings = ["پروفایل", "ماندهٔ ۵ ساعته", "ماندهٔ هفتگی"].map((label) => element("th", {scope: "col"}, label));
+  const headings = ["پروفایل", "ماندهٔ ۵ ساعته", "ماندهٔ هفتگی", "ریست"].map((label) => element("th", {scope: "col"}, label));
   table.append(element("thead", {}, element("tr", {}, ...headings)));
   const rows = element("tbody");
   for (const profile of filtered) {
@@ -151,7 +158,6 @@ function renderProfiles() {
     const label = element("span", {class: "profile-label"}, element("strong", {dir: "auto"}, profile.name),
       element("small", {dir: "auto"}, profile.active ? "حساب فعال" : profile.email || profile.plan || "پروفایل ذخیره‌شده"));
     const badge = resetBadge(profile.name);
-    if (badge) label.append(badge);
     const control = element("button", {type: "button", class: "profile-button",
       "data-profile": profile.name, "aria-pressed": String(selected)}, avatar(profile.name), label);
     const quota = state.quota.get(profile.name);
@@ -161,7 +167,8 @@ function renderProfiles() {
         quotaCell(profile.name, key));
     });
     rows.append(element("tr", {class: [selected ? "selected" : "", badge ? "has-reset" : ""].join(" ")},
-      element("td", {}, control), ...values));
+      element("td", {}, control), ...values,
+      element("td", {class: "reset-cell"}, resetCell(profile.name))));
   }
   table.append(rows);
   list.replaceChildren(table);
@@ -243,10 +250,7 @@ function renderQuota(name) {
   for (const row of byId("profile-list").querySelectorAll("tbody tr")) {
     if (row.querySelector("[data-profile]").dataset.profile !== name) continue;
     row.classList.toggle("has-reset", (state.quota.get(name)?.credits || 0) > 0);
-    const label = row.querySelector(".profile-label");
-    label.querySelector(".reset-badge")?.remove();
-    const badge = resetBadge(name);
-    if (badge) label.append(badge);
+    row.querySelector(".reset-cell").replaceChildren(resetCell(name));
     for (const cell of row.querySelectorAll("[data-quota]")) {
       const value = state.quota.get(name)?.[cell.dataset.quota]?.remaining;
       cell.replaceChildren(quotaCell(name, cell.dataset.quota));
