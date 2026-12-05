@@ -379,6 +379,8 @@ tr.has-reset td:first-child { box-shadow: inset -2px 0 #7bd8b3; }
 .auto-refresh-toggle:focus-visible, .row-warmup:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
 .profile-row-actions { display: flex; direction: rtl; align-items: center; gap: 10px; }
 .profile-row-actions .profile-button { flex: 1; min-width: 0; }
+[data-row-profile] { cursor: pointer; }
+[data-row-profile].selected { outline: 2px solid #a5efc0; outline-offset: -2px; }
 .row-warmup { display: inline-flex; flex: none; align-items: center; gap: 5px; margin: 0; padding: 5px 8px;
   color: #a9d5bb; background: #21382c; border: 1px solid #3a5947; border-radius: 7px; font: inherit; font-size: .67rem; cursor: pointer; }
 .row-warmup:hover { color: #d6ffe5; background: #2c4938; border-color: #63876d; }

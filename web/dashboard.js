@@ -46,6 +46,19 @@ function button(label, action, style = "secondary") {
   return element("button", {type: "button", class: "button " + style, "data-action": action}, label);
 }
 
+function profileAction(label, action, name, style = "secondary") {
+  const control = button(label, action, style);
+  control.setAttribute("data-target-profile", name);
+  return control;
+}
+
+function selectProfile(name) {
+  if (state.busy || !state.profiles.some((item) => item.name === name)) return;
+  state.selected = name;
+  renderProfiles();
+  renderDetails();
+}
+
 async function request(path, {body, type = "application/json", headers = {}, binary = false} = {}) {
   const options = {headers: {"X-Codex-Token": token, ...headers}};
   if (body !== undefined) {
@@ -195,7 +208,8 @@ function renderProfiles() {
       return element("td", {class: typeof value === "number" ? "value" : "value muted", "data-quota": key},
         quotaCell(profile.name, key));
     });
-    rows.append(element("tr", {class: [selected ? "selected" : "", badge ? "has-reset" : ""].join(" ")},
+    rows.append(element("tr", {"data-row-profile": profile.name,
+      class: [selected ? "selected" : "", badge ? "has-reset" : ""].join(" ")},
       element("td", {}, element("div", {class: "profile-row-actions"}, element("button", {type: "button", class: "row-warmup",
         "data-warmup-profile": profile.name, "aria-label": "وارم‌آپ " + profile.name,
         title: "ارسال درخواست کوتاه پس از تأیید و تازه‌سازی سهمیه"}, icon("refresh"), "وارم‌آپ"), control)), ...values,
@@ -256,14 +270,16 @@ function renderDetails() {
   const badge = resetBadge(profile.name);
   if (badge) tags.append(badge);
 
-  const check = element("button", {type: "button", class: "text-button", "data-action": "quota"}, "بررسی سهمیه");
+  const check = element("button", {type: "button", class: "text-button", "data-action": "quota",
+    "data-target-profile": profile.name}, "بررسی سهمیه");
   const quota = element("div", {class: "quota-section"}, element("div", {class: "quota-title"}, "سهمیه‌ها", check),
     element("div", {class: "quota-data", id: "quota-data"}, ...quotaDetails(profile.name)));
 
-  const switchButton = button(profile.active ? "پروفایل فعال" : "فعال کردن پروفایل", "switch", "primary");
+  const switchButton = profileAction(profile.active ? "پروفایل فعال" : "فعال کردن پروفایل", "switch", profile.name, "primary");
   switchButton.disabled = profile.active;
   const actions = element("div", {class: "detail-actions"}, switchButton,
-    button("تازه‌سازی ورود", "refresh-auth"), button("وارم‌آپ", "warmup"), button("خروجی ZIP", "export"), button("حذف", "remove"));
+    profileAction("تازه‌سازی ورود", "refresh-auth", profile.name), profileAction("وارم‌آپ", "warmup", profile.name),
+    profileAction("خروجی ZIP", "export", profile.name), profileAction("حذف «" + profile.name + "»", "remove", profile.name));
   detail.replaceChildren(element("p", {class: "detail-kicker"}, "جزئیات پروفایل"), identity, tags, quota, actions);
   renderQuotaControls();
 }
@@ -392,7 +408,7 @@ function openDialog(action, targetName = state.selected) {
     save: ["ذخیرهٔ پروفایل فعال", "حساب فعال کدکس رو روی همین دستگاه ذخیره کن.", "ذخیرهٔ پروفایل"],
     import: ["وارد کردن پروفایل‌ها", "فایل ZIP را انتخاب کن یا روی صفحه بینداز. ابتدا مشخصات حساب‌ها را بررسی کن.", "تأیید و ذخیره"],
     switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهات رو ذخیره کن. برنامه‌های کدکس و VS Code ممکنه موقع تعویض حساب بسته بشن.", "تعویض حساب"],
-    remove: [`پروفایل «${name}» حذف بشه؟`, "اگر سهمیه در دسترس نیست، اول «تازه‌سازی ورود» را امتحان کن؛ شاید فقط توکن منقضی شده باشد. در صورت حذف، یک نسخه برای بازیابی روی دستگاه می‌ماند.", "حذف پروفایل"],
+    remove: [`پروفایل «${name}» حذف بشه؟`, "اگر سهمیه در دسترس نیست، اول «تازه‌سازی ورود» را امتحان کن؛ شاید فقط توکن منقضی شده باشد. در صورت حذف، یک نسخه برای بازیابی روی دستگاه می‌ماند.", "حذف «" + name + "»"],
     "sign-out": ["از حساب فعال روی این دستگاه خارج می‌شی؟", "اول کارهات رو ذخیره کن. ممکنه برنامه‌های کدکس و VS Code بسته بشن. پروفایل‌های ذخیره‌شده همچنان در دسترس هستن.", "خروج از حساب"],
   };
   const [title, description, submit] = settings[action];
@@ -404,6 +420,12 @@ function openDialog(action, targetName = state.selected) {
   const fields = byId("dialog-fields");
   fields.replaceChildren();
   setDialogError();
+  if (["remove", "switch", "warmup", "refresh-auth"].includes(action)) {
+    const profile = state.profiles.find((item) => item.name === name);
+    fields.append(element("div", {class: "import-identity"}, element("strong", {dir: "auto"}, name),
+      element("span", {dir: "auto"}, profile?.email || "ایمیل در پروفایل موجود نیست"),
+      element("small", {}, [profile?.plan, profile?.active ? "حساب فعال این دستگاه" : ""].filter(Boolean).join(" · "))));
+  }
   if (action === "save") fields.append(field("نام پروفایل", nameField(state.active?.name || "")));
   if (action === "save" && state.active) {
     fields.prepend(element("p", {class: "import-identity", dir: "auto"},
@@ -551,8 +573,11 @@ byId("search").addEventListener("input", renderProfiles);
 byId("auto-refresh").addEventListener("click", () => setAutoRefresh(!state.autoRefresh));
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
+  const row = event.target.closest("[data-row-profile]");
+  if (row && !target) { selectProfile(row.dataset.rowProfile); return; }
   if (!target || target.disabled) return;
   const {view, profile, action} = target.dataset;
+  const actionName = target.dataset.targetProfile || state.selected;
   if (target.dataset.warmupProfile) {
     if (!state.busy) openDialog("warmup", target.dataset.warmupProfile);
     return;
@@ -568,12 +593,10 @@ document.addEventListener("click", async (event) => {
   if (target.dataset.checkProfile) await checkQuota(target.dataset.checkProfile);
   if (view) showView(view);
   if (profile) {
-    state.selected = profile;
-    renderProfiles();
-    renderDetails();
+    selectProfile(profile);
     [...document.querySelectorAll(".profile-button")].find((item) => item.dataset.profile === profile)?.focus();
   }
-  if (["save", "import", "remove", "switch", "sign-out", "warmup", "refresh-auth"].includes(action)) openDialog(action);
+  if (["save", "import", "remove", "switch", "sign-out", "warmup", "refresh-auth"].includes(action)) openDialog(action, actionName);
   if (action === "terminal") {
     target.disabled = true;
     try {
@@ -586,12 +609,12 @@ document.addEventListener("click", async (event) => {
     }
   }
   if (action === "close-dialog") dialog.close();
-  if (action === "quota") await checkQuota(state.selected);
+  if (action === "quota") await checkQuota(actionName);
   if (action === "refresh") await refreshLimits();
   if (action === "export" || action === "export-all") {
     target.disabled = true;
     try {
-      await download(action === "export" ? state.selected : "");
+      await download(action === "export" ? actionName : "");
     } finally {
       target.disabled = false;
     }

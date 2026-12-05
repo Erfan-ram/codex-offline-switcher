@@ -7,10 +7,12 @@ function dashboard() {
   const nodes = new Map();
   const timers = new Map();
   const storage = new Map();
+  const handlers = new Map();
   let next = 0;
   const context = vm.createContext({
     Intl, Date, Map, Set, Promise,
     document: {
+      addEventListener: (name, handler) => handlers.set(name, handler),
       getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, {setAttribute(key, value) { this[key] = value; }});
         return nodes.get(id);
@@ -24,7 +26,7 @@ function dashboard() {
   const source = fs.readFileSync(__dirname + '/web/dashboard.js', 'utf8');
   vm.runInContext(source.slice(0, source.indexOf('byId("action-form").addEventListener')), context);
   vm.runInContext('renderQuota = () => {}; renderQuotaControls = () => {};', context);
-  return {context, nodes, timers, storage, run: (code) => vm.runInContext(code, context)};
+  return {context, nodes, timers, storage, handlers, source, run: (code) => vm.runInContext(code, context)};
 }
 
 test('auto refresh has one 60-second timer and remembers on/off', () => {
@@ -71,4 +73,25 @@ test('overlapping quota reads share the in-flight request', async () => {
   await first;
   assert.equal(app.run('state.pending.size'), 0);
   assert.equal(app.run('state.quotaTasks.size'), 0);
+});
+
+test('clicking a quota cell selects its row instead of leaving the active account selected', async () => {
+  const app = dashboard();
+  app.run('renderProfiles = () => {}; renderDetails = () => {}; state.profiles = [{name:"erfan"},{name:"sepehr2"}]; state.selected = "sepehr2";');
+  const start = app.source.indexOf('document.addEventListener("click",');
+  app.run(app.source.slice(start, app.source.indexOf('\ndocument.querySelectorAll(".brand-icon', start)));
+  await app.handlers.get('click')({target: {closest: (selector) => selector === '[data-row-profile]' ? {dataset:{rowProfile:'erfan'}} : null}});
+  assert.equal(app.run('state.selected'), 'erfan');
+});
+
+test('delete button targets its bound account even if global selection has changed', async () => {
+  const app = dashboard();
+  app.run('state.selected = "sepehr2"; openDialog = (action, name) => { state.action = {type: action, name}; };');
+  const start = app.source.indexOf('document.addEventListener("click",');
+  app.run(app.source.slice(start, app.source.indexOf('\ndocument.querySelectorAll(".brand-icon', start)));
+  const control = {dataset: {action:'remove', targetProfile:'erfan'}};
+  await app.handlers.get('click')({target: {closest: (selector) => selector === 'button' ? control : null}});
+  assert.equal(app.run('state.action.name'), 'erfan');
+  assert.equal(app.run('state.action.type'), 'remove');
+  assert.equal(app.run('state.selected'), 'sepehr2');
 });
