@@ -103,6 +103,23 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(json.loads(result)["kind"], "single")
         self.assertEqual(accounts.read_saved("personal"), self.active)
 
+    def test_reset_requires_valid_request_and_posts_once_with_same_id(self):
+        accounts.save_profile("personal", self.active)
+        self.assertEqual(self.request("/api/reset", body={"name": "personal"})[0], 400)
+        request_id = "f155950f-0659-4350-9560-2134a127be85"
+        from unittest.mock import MagicMock
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value = BytesIO(b'{"code":"reset"}')
+        with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
+            status, result = self.request("/api/reset", body={"name": "personal", "request_id": request_id})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(result)["code"], "reset")
+        sent = opener.open.call_args.args[0]
+        self.assertEqual(sent.method, "POST")
+        self.assertEqual(json.loads(sent.data), {"redeem_request_id": request_id})
+        self.assertTrue(sent.full_url.endswith("/rate-limit-reset-credits/consume"))
+        opener.open.assert_called_once()
+
     def test_switch_uses_existing_backup_and_active_account_logic(self):
         other = b'{"tokens":{"account_id":"other-account","access_token":"other-secret"}}'
         accounts.save_profile("work", other)

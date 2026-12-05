@@ -130,7 +130,8 @@ function resetCountdown(reset, weekly = false, now = Date.now(), compact = false
 function resetBadge(name) {
   const credits = state.quota.get(name)?.credits;
   return typeof credits === "number" && credits > 0
-    ? element("span", {class: "reset-badge", title: "اعتبار بازنشانی قابل استفاده"},
+    ? element("button", {type: "button", class: "reset-badge", "data-reset-profile": name,
+      title: "مصرف یک اعتبار و بازنشانی سهمیه پس از تأیید"},
       icon("refresh"), numberFormat.format(credits) + " ریست آماده")
     : null;
 }
@@ -321,7 +322,7 @@ async function checkQuota(name) {
   } finally {
     state.pending.delete(name);
   }
-  if (!state.busy && state.profiles.includes(profile)) state.quota.set(name, result);
+  if (state.profiles.some((item) => item.name === name)) state.quota.set(name, result);
   renderQuota(name);
 }
 
@@ -353,9 +354,10 @@ function setDialogError(message = "") {
   byId("dialog-error").hidden = !message;
 }
 
-function openDialog(action) {
-  const name = state.selected;
+function openDialog(action, targetName = state.selected) {
+  const name = targetName;
   const settings = {
+    reset: ["سهمیهٔ «" + name + "» ریست شود؟", "با تأیید، یک اعتبار ریست این اکانت مصرف می‌شود و بازه‌های واجد شرایط بازنشانی می‌شوند.", "مصرف یک اعتبار و ریست"],
     save: ["ذخیرهٔ پروفایل فعال", "حساب فعال کدکس رو روی همین دستگاه ذخیره کن.", "ذخیرهٔ پروفایل"],
     import: ["وارد کردن پروفایل‌ها", "فایل ZIP خروجی برنامه رو انتخاب کن.", "وارد کردن ZIP"],
     switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهات رو ذخیره کن. برنامه‌های کدکس و VS Code ممکنه موقع تعویض حساب بسته بشن.", "تعویض حساب"],
@@ -363,7 +365,7 @@ function openDialog(action) {
     "sign-out": ["از حساب فعال روی این دستگاه خارج می‌شی؟", "اول کارهات رو ذخیره کن. ممکنه برنامه‌های کدکس و VS Code بسته بشن. پروفایل‌های ذخیره‌شده همچنان در دسترس هستن.", "خروج از حساب"],
   };
   const [title, description, submit] = settings[action];
-  state.action = {type: action, name};
+  state.action = {type: action, name, request_id: action === "reset" ? crypto.randomUUID() : undefined};
   byId("dialog-title").textContent = title;
   byId("dialog-description").textContent = description;
   byId("dialog-submit").textContent = submit;
@@ -420,10 +422,9 @@ byId("action-form").addEventListener("submit", async (event) => {
       if (file.size > 32 * 1024 * 1024) throw new Error("یک فایل ZIP کوچک‌تر از ۳۲ مگابایت انتخاب کن.");
       const label = fields.get("name").trim().toLowerCase();
       result = await request("import", {body: file, type: "application/zip", headers: {"X-Profile-Name": label}});
-      state.quota.clear();
     } else {
-      result = await request(type, {body: {name: type === "save" ? fields.get("name") : (name || "")}});
-      if (type === "switch" || type === "sign-out" || type === "save") state.quota.clear();
+      result = await request(type, {body: {name: type === "save" ? fields.get("name") : (name || ""),
+        ...(type === "reset" ? {request_id: state.action.request_id} : {})}});
       if (type === "remove") state.quota.delete(name);
     }
     dialog.close();
@@ -434,6 +435,8 @@ byId("action-form").addEventListener("submit", async (event) => {
     else notice(error.message, true);
   } finally {
     dialogBusy(false);
+    // Preserve visible percentages while checking new or updated profiles.
+    for (const profile of state.profiles) checkQuota(profile.name);
   }
 });
 
@@ -443,6 +446,10 @@ document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   if (!target || target.disabled) return;
   const {view, profile, action} = target.dataset;
+  if (target.dataset.resetProfile) {
+    if (!state.busy) openDialog("reset", target.dataset.resetProfile);
+    return;
+  }
   if (target.dataset.checkProfile) await checkQuota(target.dataset.checkProfile);
   if (view) showView(view);
   if (profile) {

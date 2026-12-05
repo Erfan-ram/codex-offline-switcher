@@ -15,6 +15,9 @@ import tempfile
 from threading import Lock, Thread
 import webbrowser
 import zipfile
+import uuid
+import urllib.error
+import urllib.request
 
 import codex_accounts as accounts
 
@@ -118,6 +121,44 @@ def quota_for(name):
             "reset": reset if type(reset) is int and 0 < reset < 253402300799 else None,
         }
     return result
+
+
+def consume_reset(name, request_id):
+    try:
+        uuid.UUID(request_id)
+    except (ValueError, TypeError, AttributeError):
+        raise DashboardError("شناسهٔ درخواست ریست معتبر نیست.") from None
+    fingerprint = accounts.profile_ids().get(name)
+    if fingerprint is None:
+        raise DashboardError("این پروفایل پیدا نشد.")
+    active = active_credentials()
+    data = active if active and accounts.identity(active) == fingerprint else accounts.read_saved(name)
+    tokens = json.loads(data)["tokens"]
+    request = urllib.request.Request(
+        "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume",
+        data=json.dumps({"redeem_request_id": request_id}).encode(),
+        headers={"Authorization": "Bearer " + tokens["access_token"],
+                 "ChatGPT-Account-Id": tokens["account_id"], "Content-Type": "application/json",
+                 "Accept": "application/json"}, method="POST")
+    try:
+        with urllib.request.build_opener(accounts.NoRedirect()).open(request, timeout=12) as response:
+            result = json.load(response)
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            raise DashboardError("برای ریست، دوباره وارد این حساب شو.") from None
+        raise DashboardError("سرویس درخواست ریست را نپذیرفت. سهمیه را تازه‌سازی کن.") from None
+    except (OSError, ValueError):
+        raise DashboardError("نتیجهٔ ریست مشخص نشد. دوباره تأیید کن تا همان درخواست بدون مصرف تکراری بررسی شود.") from None
+    messages = {
+        "reset": "ریست انجام شد؛ سهمیه‌ها دوباره بررسی می‌شوند.",
+        "already_redeemed": "این درخواست قبلاً انجام شده؛ سهمیه‌ها دوباره بررسی می‌شوند.",
+        "no_credit": "اعتبار ریست قابل استفاده موجود نیست.",
+        "nothing_to_reset": "در حال حاضر سهمیه‌ای برای ریست واجد شرایط نیست.",
+    }
+    code = result.get("code") if isinstance(result, dict) else None
+    if code not in messages:
+        raise DashboardError("پاسخ ریست شناخته نشد. قبل از درخواست تازه، سهمیه را بررسی کن.")
+    return {"message": messages[code], "code": code}
 
 
 def open_terminal():
@@ -256,6 +297,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 name = body.get("name", "")
                 if self.path == "/api/quota":
                     result = quota_for(name)
+                elif self.path == "/api/reset":
+                    with self.server.actions:
+                        result = consume_reset(name, body.get("request_id"))
                 else:
                     with self.server.actions:
                         if self.path == "/api/export":
