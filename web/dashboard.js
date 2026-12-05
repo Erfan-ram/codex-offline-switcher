@@ -88,25 +88,25 @@ function quotaTone(value) {
   return "critical";
 }
 
-function resetCountdown(reset, weekly = false, now = Date.now()) {
+function resetCountdown(reset, weekly = false, now = Date.now(), compact = false) {
   if (!Number.isFinite(reset) || reset <= 0) return "";
   const minutes = Math.max(0, Math.ceil((reset * 1000 - now) / 60000));
-  if (!minutes) return "زمان بازنشانی رسیده";
+  if (!minutes) return compact ? "آمادهٔ بازنشانی" : "زمان بازنشانی رسیده";
   const days = Math.floor(minutes / 1440);
   const hours = Math.floor(minutes / 60) % 24;
   const parts = [];
   if (weekly && days) parts.push(numberFormat.format(days) + " روز");
   const totalHours = weekly ? hours : Math.floor(minutes / 60);
   if (totalHours) parts.push(numberFormat.format(totalHours) + " ساعت");
-  if (minutes % 60 || !parts.length) parts.push(numberFormat.format(minutes % 60) + " دقیقه");
-  return parts.join(" و ") + " تا بازنشانی";
+  if ((!weekly && minutes % 60) || !parts.length) parts.push(numberFormat.format(minutes % 60) + " دقیقه");
+  return (compact ? "↻ " : "") + parts.join(" و ") + (compact ? "" : " تا بازنشانی");
 }
 
 function resetBadge(name) {
   const credits = state.quota.get(name)?.credits;
   return typeof credits === "number" && credits > 0
     ? element("span", {class: "reset-badge", title: "اعتبار بازنشانی قابل استفاده"},
-      "↻ " + numberFormat.format(credits) + " ریست")
+      "✦ " + numberFormat.format(credits) + " ریست آماده")
     : null;
 }
 
@@ -118,7 +118,7 @@ function quotaCell(name, key) {
     const cell = element("div", {class: "table-quota quota-" + quotaTone(value)},
       element("strong", {}, percent(value)),
       element("progress", {max: "100", value, "aria-label": key === "five_hour" ? "ماندهٔ پنج‌ساعته" : "ماندهٔ هفتگی"}));
-    const countdown = resetCountdown(window.reset, key === "weekly");
+    const countdown = resetCountdown(window.reset, key === "weekly", Date.now(), true);
     if (countdown) cell.append(element("small", {class: "table-countdown",
       title: new Date(window.reset * 1000).toLocaleString(locale)}, countdown));
     return cell;

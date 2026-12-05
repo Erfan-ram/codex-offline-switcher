@@ -265,3 +265,34 @@ tr.has-reset.selected { background: linear-gradient(90deg, #26453b99, #2c5147cc)
   .account-grid { grid-template-columns: minmax(0, 1fr); }
   .detail { max-width: none; }
 }
+/* A consistent rhythm keeps identity, bars and reset times aligned. */
+.profiles th { padding-block: 14px; }
+.profiles td { padding-block: 18px; vertical-align: middle; }
+.profiles th:first-child, .profiles td:first-child { width: 42%; }
+.table-quota { gap: 8px; width: 100%; max-width: 152px; margin-inline: auto; padding-inline: 8px; }
+.table-quota strong { text-align: center; font-size: 1rem; line-height: 1.3; }
+.table-quota progress { margin: 0; height: 6px; border-radius: 10px; overflow: hidden; }
+.table-countdown { text-align: center; font-size: .72rem; line-height: 1.4; white-space: nowrap; overflow-wrap: normal; }
+.profile-label { gap: 2px; }
+.profile-label strong { font-size: .95rem; }
+.profile-label small { margin: 0; }
+.reset-badge { margin-top: 6px; padding: 3px 9px; border-color: #75d5b866; color: #c3f7d6;
+  background: linear-gradient(115deg, #254d3e, #1b3730, #254d3e); background-size: 220% 100%;
+  animation: reset-shimmer 6s ease-in-out infinite; box-shadow: 0 0 12px #78e7b51a; }
+tr.has-reset { background: linear-gradient(105deg, #16231f, #203b2f, #18332d, #16231f);
+  background-size: 240% 100%; animation: reset-shimmer 9s ease-in-out infinite; }
+tr.has-reset.selected { background: linear-gradient(105deg, #223b2e, #2c4e39, #224b40, #223b2e); background-size: 240% 100%; }
+tr.has-reset .avatar { border-color: #7bdbac88; box-shadow: 0 0 16px #65e4ab20; }
+@keyframes reset-shimmer { 0%, 100% { background-position: 0% 50%; } 50% { background-position: 100% 50%; } }
+@media (prefers-reduced-motion: reduce) { tr.has-reset, .reset-badge { animation: none; } }
+@media (max-width: 650px) {
+  .table-quota { padding-inline: 2px; }
+  .table-countdown { font-size: .65rem; white-space: normal; }
+  .reset-badge { font-size: .65rem; padding: 3px 6px; }
+}
+.table-quota { border-radius: 9px; padding-block: 7px; background: color-mix(in srgb, var(--quota-color) 6%, transparent); }
+.table-quota .table-countdown, [class*="quota-"] > .quota-reset { color: var(--quota-color, var(--subtle)); }
+[class*="quota-"] > progress { background: color-mix(in srgb, var(--quota-color) 16%, #15201a); }
+[class*="quota-"] > progress::-webkit-progress-bar { background: color-mix(in srgb, var(--quota-color) 16%, #15201a); border-radius: 10px; }
+[class*="quota-"] > progress::-webkit-progress-value { background: var(--quota-color); border-radius: 10px; }
+[class*="quota-"] > progress::-moz-progress-bar { background: var(--quota-color); border-radius: 10px; }
