@@ -19,6 +19,27 @@ function element(tag, attributes = {}, ...children) {
   return node;
 }
 
+function icon(name) {
+  const paths = {
+    accounts: "M4 4h6v6H4z M14 4h6v6h-6z M4 14h6v6H4z M14 14h6v6h-6z",
+    terminal: "m5 7 5 5-5 5 M13 17h6",
+    transfer: "M4 8h15m-4-4 4 4-4 4 M20 16H5m4-4-4 4 4 4",
+    refresh: "M20 7v5h-5 M4 17v-5h5 M6 7a7 7 0 0 1 12-1l2 3 M4 15l2 3a7 7 0 0 0 12-1",
+    import: "M12 3v12m-4-4 4 4 4-4 M4 16v4h16v-4",
+    export: "M12 15V3m-4 4 4-4 4 4 M4 16v4h16v-4",
+    plus: "M12 5v14 M5 12h14",
+    search: "M10.5 3a7.5 7.5 0 1 0 0 15 7.5 7.5 0 0 0 0-15 M16 16l5 5",
+  };
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("class", "ui-icon");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS(svg.namespaceURI, "path");
+  path.setAttribute("d", paths[name] || paths.accounts);
+  svg.append(path);
+  return svg;
+}
+
 function button(label, action, style = "secondary") {
   return element("button", {type: "button", class: "button " + style, "data-action": action}, label);
 }
@@ -73,7 +94,11 @@ function showView(view) {
 }
 
 function avatar(name) {
-  return element("span", {class: "avatar", "aria-hidden": "true"}, name.slice(0, 2).toUpperCase());
+  let hue = 0;
+  for (const letter of name) hue = (hue * 31 + letter.codePointAt(0)) % 360;
+  const badge = element("span", {class: "avatar", "aria-hidden": "true"}, name.slice(0, 2).toUpperCase());
+  badge.style.setProperty("--avatar-hue", String(hue));
+  return badge;
 }
 
 function percent(value) {
@@ -106,7 +131,7 @@ function resetBadge(name) {
   const credits = state.quota.get(name)?.credits;
   return typeof credits === "number" && credits > 0
     ? element("span", {class: "reset-badge", title: "اعتبار بازنشانی قابل استفاده"},
-      "✦ " + numberFormat.format(credits) + " ریست آماده")
+      icon("refresh"), numberFormat.format(credits) + " ریست آماده")
     : null;
 }
 
@@ -451,6 +476,19 @@ document.addEventListener("click", async (event) => {
   }
 });
 
+document.querySelectorAll(".brand-icon, .nav-icon, .summary-icon, .search-field > span, [data-action='save'] > span").forEach((node) => {
+  const control = node.closest("[data-view], [data-action]");
+  const name = node.matches(".brand-icon, .terminal-icon") ? "terminal"
+    : node.closest(".search-field") ? "search"
+    : control?.dataset.view === "transfer" ? "transfer"
+    : control?.dataset.action === "save" ? "plus"
+    : node.textContent.trim() === "↓" ? "export"
+    : node.textContent.trim() === "↑" ? "import" : "accounts";
+  node.replaceChildren(icon(name));
+});
+document.querySelectorAll("[data-action='export-all'], [data-action='import']").forEach((control) => {
+  control.prepend(icon(control.dataset.action === "import" ? "import" : "export"));
+});
 render();
 loadDashboard().then(() => {
   refreshLimits();
