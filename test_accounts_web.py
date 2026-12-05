@@ -67,6 +67,15 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertTrue(content.startswith(b"wOF2"))
 
+    def test_app_update_check_requires_authorized_local_request(self):
+        with patch.object(accounts_web.app_updater, "check", return_value={"latest":"a" * 40, "available":True}) as check:
+            self.assertEqual(self.request("/api/update/check", body={}, headers={"Origin":"https://other.example"})[0], 403)
+            check.assert_not_called()
+            status, content = self.request("/api/update/check", body={})
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(content)["available"])
+            check.assert_called_once()
+
     def test_web_and_terminal_share_profiles_and_zip_format(self):
         self.assertEqual(self.request("/api/save", body={"name": "personal"})[0], 200)
         self.assertEqual(accounts.read_saved("personal"), self.active)

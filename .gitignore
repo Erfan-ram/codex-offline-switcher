@@ -17,3 +17,9 @@ codex-auth-*.zip
 __pycache__/
 *.py[cod]
 .venv/
+.installed-version.json
+.app-update*/
+.app-update.lock
+app-update-backups/
+auth-refresh-backups/
+.auth-refresh.lock

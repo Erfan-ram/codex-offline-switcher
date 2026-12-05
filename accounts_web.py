@@ -23,6 +23,7 @@ import urllib.request
 
 import codex_accounts as accounts
 import auth_recovery
+import app_updater
 
 AUTH_REFRESH_STATE = {}
 
@@ -68,7 +69,7 @@ class DashboardError(ValueError):
 
 
 def localized_error(error, path):
-    if isinstance(error, DashboardError):
+    if isinstance(error, (DashboardError, app_updater.UpdateError)):
         return str(error)
     reason = str(error)
     for prefix, message in PROFILE_ERRORS.items():
@@ -360,6 +361,7 @@ class DashboardServer(ThreadingHTTPServer):
         self.origin = f"http://{self.host}"
         self.token = secrets.token_urlsafe(32)
         self.actions = Lock()
+        self.restart_requested = False
 
     def get_request(self):
         connection, address = super().get_request()
@@ -449,7 +451,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict) or not isinstance(body.get("name", ""), str):
                     raise DashboardError("نام معتبر برای پروفایل وارد کن.")
                 name = body.get("name", "")
-                if self.path == "/api/quota":
+                if self.path == "/api/update/check":
+                    result = app_updater.check(Path(accounts.__file__).resolve().parent)
+                elif self.path == "/api/update/apply":
+                    with self.server.actions:
+                        result = app_updater.apply(Path(accounts.__file__).resolve().parent, body.get("commit"))
+                        self.server.restart_requested = result["updated"]
+                elif self.path == "/api/quota":
                     result = quota_for(name)
                 elif self.path == "/api/reset":
                     with self.server.actions:
@@ -473,6 +481,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             return
                         result = self.apply_action(name)
             self.send_json(result)
+            if self.path == "/api/update/apply" and self.server.restart_requested:
+                self.wfile.flush()
+                Thread(target=self.server.shutdown, daemon=True).start()
         except (BrokenPipeError, ConnectionResetError):
             return
         except (OSError, ValueError, subprocess.SubprocessError) as error:
@@ -552,3 +563,8 @@ def run_web(port=0, *, open_browser=True):
             # Start serving before the browser needs the page.
             Thread(target=webbrowser.open, args=(server.origin,), daemon=True).start()
         server.serve_forever()
+        restart = server.restart_requested
+        listening_port = server.server_port
+    if restart:
+        os.execv(sys.executable, [sys.executable, str(Path(accounts.__file__).resolve()),
+                                 "--web", "--port", str(listening_port), "--no-browser"])

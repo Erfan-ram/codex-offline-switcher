@@ -5,7 +5,7 @@ const token = document.querySelector('meta[name="codex-token"]').content;
 const state = {
   profiles: [], active: null, selected: null, quota: new Map(), pending: new Set(),
   refreshing: false, action: null, busy: false, quotaTasks: new Map(),
-  autoRefresh: true, refreshTimer: null,
+  autoRefresh: true, refreshTimer: null, restarting: false,
 };
 const dialog = byId("action-dialog");
 const locale = "fa-IR";
@@ -334,7 +334,7 @@ function render() {
 
 function checkQuota(name) {
   if (state.pending.has(name)) return state.quotaTasks.get(name);
-  if (state.busy) return;
+  if (state.busy || state.restarting) return;
   const profile = state.profiles.find((item) => item.name === name);
   if (!profile) return;
   state.pending.add(name);
@@ -374,7 +374,7 @@ function setAutoRefresh(enabled, persist = true) {
 }
 
 async function refreshLimits() {
-  if (state.busy || state.refreshing || state.pending.size || !state.profiles.length) return;
+  if (state.busy || state.restarting || state.refreshing || state.pending.size || !state.profiles.length) return;
   state.refreshing = true;
   renderQuotaControls();
   try {
@@ -404,6 +404,7 @@ function setDialogError(message = "") {
 function openDialog(action, targetName = state.selected) {
   const name = targetName;
   const settings = {
+    update: ["به‌روزرسانی برنامه", "در حال بررسی آخرین نسخهٔ گیت‌هاب…", "نصب نسخهٔ جدید"],
     "refresh-auth": ["ورود «" + name + "» تازه شود؟", "مجوز ورود مستقیماً از سرویس OpenAI تازه می‌شود؛ نصب Codex CLI لازم نیست و پیام مدل ارسال نمی‌شود. کدکس این حساب را روی دستگاه‌های دیگر ببند. ورود فعال این دستگاه بازنویسی نمی‌شود؛ برای آن فقط آخرین نسخهٔ ورود فعلی ذخیره می‌شود. فقط اگر سرویس مجوز را قطعاً نامعتبر اعلام کند، پیام نیاز به لاگین مجدد نمایش داده می‌شود.", "تازه‌سازی و بررسی دسترسی"],
     warmup: ["وارم‌آپ «" + name + "» انجام شود؟", "فقط یک درخواست با مدل gpt-6.2-sol و ابزار واقعی جست‌وجوی وب ارسال می‌شود؛ یک موضوع عمومی در منابع رسمی بررسی می‌شود. این درخواست از سهمیه مصرف می‌کند. نتیجهٔ اجرای جست‌وجو و درصد قبل و بعد نمایش داده می‌شود. کاهش دقیق ۱٪ تضمینی نیست و درخواست تکراری ارسال نمی‌شود.", "وارم‌آپ با جست‌وجوی وب · یک درخواست"],
     reset: ["سهمیهٔ «" + name + "» ریست شود؟", "با تأیید، یک اعتبار ریست این اکانت مصرف می‌شود و بازه‌های واجد شرایط بازنشانی می‌شوند.", "مصرف یک اعتبار و ریست"],
@@ -515,6 +516,46 @@ function dialogBusy(busy) {
   dialog.querySelectorAll("button").forEach((control) => { control.disabled = busy; });
 }
 
+async function checkAppUpdate() {
+  if (state.busy || state.restarting) return;
+  openDialog("update");
+  const action = state.action;
+  dialogBusy(true);
+  try {
+    const version = await request("update/check", {body: {}});
+    if (state.action !== action) return;
+    action.version = version;
+    byId("dialog-fields").append(element("div", {class: "import-identity"},
+      element("span", {}, "نسخهٔ فعلی: " + (version.current?.slice(0, 7) || "ثبت نشده")),
+      element("strong", {}, "آخرین نسخه: " + version.latest.slice(0, 7)),
+      element("small", {dir: "auto"}, version.summary)));
+    byId("dialog-description").textContent = version.available
+      ? "نسخهٔ شاخهٔ main از گیت‌هاب نصب می‌شود. ابتدا فایل‌های برنامه بکاپ می‌شوند؛ حساب‌ها و داده‌های محلی حفظ می‌شوند. پس از نصب، داشبورد دوباره باز می‌شود."
+      : "برنامه همین حالا آخرین نسخه است.";
+  } catch (error) { setDialogError(error.message); }
+  finally {
+    dialogBusy(false);
+    byId("dialog-submit").disabled = !action.version?.available;
+  }
+}
+
+async function reconnectAfterUpdate() {
+  state.restarting = true;
+  notice("نسخهٔ جدید نصب شد؛ منتظر راه‌اندازی دوبارهٔ داشبورد…");
+  for (let attempt = 0; attempt < 45; attempt++) {
+    try {
+      const response = await fetch("/", {cache: "no-store"});
+      if (response.ok) {
+        const page = new DOMParser().parseFromString(await response.text(), "text/html");
+        const next = page.querySelector('meta[name="codex-token"]')?.content;
+        if (next && next !== token) { location.reload(); return; }
+      }
+    } catch { /* The old server is releasing the port. */ }
+    await new Promise((resolve) => setTimeout(resolve, 700));
+  }
+  notice("فایل‌ها نصب شدند ولی اتصال دوباره تأیید نشد. میان‌بر Codex Accounts روی دسکتاپ را باز کن و صفحه را تازه کن.", true);
+}
+
 byId("action-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   if (state.busy) return;
@@ -524,7 +565,14 @@ byId("action-form").addEventListener("submit", async (event) => {
   dialogBusy(true);
   try {
     let result;
-    if (type === "import") {
+    if (type === "update") {
+      if (!state.action.version?.available) throw new Error("ابتدا نسخهٔ جدید را بررسی کن.");
+      result = await request("update/apply", {body: {commit: state.action.version.latest}});
+      dialog.close();
+      if (result.updated) await reconnectAfterUpdate();
+      else notice(result.message);
+      return;
+    } else if (type === "import") {
       const file = state.action.file;
       if (!state.action.preview) throw new Error("اول منتظر بررسی فایل بمان.");
       if (!file?.size) throw new Error("یک فایل ZIP انتخاب کن.");
@@ -547,7 +595,8 @@ byId("action-form").addEventListener("submit", async (event) => {
     dialogBusy(false);
     if (state.action?.type === "import" && !state.action.preview) byId("dialog-submit").disabled = true;
     // Action updates work even when automatic polling is turned off.
-    if (["warmup", "reset", "refresh-auth"].includes(type)) await refreshActionQuota(name);
+    if (type === "update") { /* The refreshed page loads quota after restart. */ }
+    else if (["warmup", "reset", "refresh-auth"].includes(type)) await refreshActionQuota(name);
     else for (const profile of state.profiles) checkQuota(profile.name);
   }
 });
@@ -593,6 +642,7 @@ document.addEventListener("click", async (event) => {
     return;
   }
   if (target.dataset.checkProfile) await checkQuota(target.dataset.checkProfile);
+  if (action === "update") { await checkAppUpdate(); return; }
   if (view) showView(view);
   if (profile) {
     selectProfile(profile);
@@ -628,7 +678,7 @@ document.querySelectorAll(".brand-icon, .nav-icon, .summary-icon, .search-field 
   const name = node.matches(".brand-icon, .terminal-icon") ? "terminal"
     : node.closest(".search-field") ? "search"
     : control?.dataset.view === "transfer" ? "transfer"
-    : control?.dataset.action === "save" ? "plus"
+    : control?.dataset.action === "save" ? "plus" : control?.dataset.action === "update" ? "refresh"
     : node.textContent.trim() === "↓" ? "export"
     : node.textContent.trim() === "↑" ? "import" : "accounts";
   node.replaceChildren(icon(name));
