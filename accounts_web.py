@@ -154,16 +154,40 @@ def refresh_auth_for(name):
 
 
 def warmup_for(name):
-    """One small inference, with no tools, retries, login or credential mutation."""
+    """One web-search inference; report actual usage without chasing a percentage."""
     fingerprint = accounts.profile_ids().get(name)
     if fingerprint is None:
         raise DashboardError("این پروفایل پیدا نشد.")
     active = active_credentials()
     data = active if active and accounts.identity(active) == fingerprint else accounts.read_saved(name)
     tokens = json.loads(data)["tokens"]
-    body = {"model": "gpt-6.2-sol", "instructions": "Reply with exactly OK.",
-            "input": [{"role": "user", "content": [{"type": "input_text", "text": "Reply OK."}]}],
-            "tools": [], "store": False, "stream": True, "reasoning": {"effort": "low"}}
+    before = quota_for(name)
+    initial = (before.get("five_hour") or {}).get("remaining")
+    initial_reset = (before.get("five_hour") or {}).get("reset")
+    if before.get("error") or not isinstance(initial, (int, float)):
+        raise DashboardError("سهمیهٔ پنج‌ساعته قابل اندازه‌گیری نیست؛ برای جلوگیری از مصرف نامشخص، وارم‌آپ ارسال نشد.")
+    if initial <= 0:
+        raise DashboardError("سهمیهٔ پنج‌ساعته تمام شده؛ تا بازنشانی صبر کن.")
+    result = warmup_request(tokens)
+    after = quota_for(name)
+    remaining = (after.get("five_hour") or {}).get("remaining")
+    reset = (after.get("five_hour") or {}).get("reset")
+    changed_window = initial_reset and reset and initial_reset != reset
+    measured = isinstance(remaining, (int, float)) and not changed_window
+    reached = measured and initial - remaining >= 1
+    comparison = f"قبل {initial:g}٪، بعد {remaining:g}٪" if measured else "سهمیهٔ تازه قابل مقایسه نیست"
+    search = "جست‌وجوی وب تأیید شد." if result["web_search"] else "اجرای جست‌وجوی وب تأیید نشد."
+    outcome = "کاهش قابل مشاهده ثبت شد." if reached else "درصد فعلاً تغییر نکرده؛ درخواست دیگری ارسال نشد."
+    return {"message": f"یک درخواست وارم‌آپ کامل شد. {search} ماندهٔ پنج‌ساعته: {comparison}. {outcome}",
+            "requests": 1, "quota_decreased": bool(reached), "before": before, "after": after, **result}
+
+
+def warmup_request(tokens):
+    body = {"model": "gpt-6.2-sol", "instructions": "Perform one web search using official sources. Summarize the result in under 250 words. Do not perform additional searches.",
+            "input": [{"role": "user", "content": [{"type": "input_text", "text":
+                "Search python.org for the latest stable Python release and summarize its release date and main changes with a source link."}]}],
+            "tools": [{"type": "web_search"}], "tool_choice": {"type": "web_search"},
+            "store": False, "stream": True, "reasoning": {"effort": "low"}}
     request = urllib.request.Request("https://chatgpt.com/backend-api/codex/responses",
         data=json.dumps(body).encode(), headers={"Authorization": "Bearer " + tokens["access_token"],
         "ChatGPT-Account-Id": tokens["account_id"], "Content-Type": "application/json",
@@ -171,6 +195,7 @@ def warmup_for(name):
     try:
         deadline = time.monotonic() + 45
         size = 0
+        searched = False
         with urllib.request.build_opener(accounts.NoRedirect()).open(request, timeout=15) as response:
             for line in response:
                 size += len(line)
@@ -179,8 +204,15 @@ def warmup_for(name):
                 if not line.startswith(b"data: "):
                     continue
                 event = json.loads(line[6:])
+                item = event.get("item") or {}
+                if item.get("type") == "web_search_call" and item.get("status") == "completed":
+                    searched = True
                 if event.get("type") == "response.completed":
-                    return {"message": "وارم‌آپ انجام شد؛ یک درخواست کوتاه مصرف شد. سهمیه دوباره بررسی می‌شود."}
+                    response_data = event.get("response") or {}
+                    searched = searched or any(item.get("type") == "web_search_call" and item.get("status") == "completed"
+                        for item in response_data.get("output", []) if isinstance(item, dict))
+                    usage = response_data.get("usage") or {}
+                    return {"web_search": searched, "output_tokens": usage.get("output_tokens") if type(usage.get("output_tokens")) is int else None}
                 if event.get("type") in ("response.failed", "response.incomplete", "error"):
                     raise DashboardError("سرویس وارم‌آپ را کامل نکرد؛ قبل از تلاش بعدی سهمیه را بررسی کن.")
     except urllib.error.HTTPError as error:

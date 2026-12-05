@@ -155,20 +155,27 @@ class DashboardTests(unittest.TestCase):
         self.assertEqual(self.request("/api/import-preview", raw=damaged.getvalue())[0], 400)
         self.assertEqual(accounts.read_saved("personal"), self.active)
 
-    def test_warmup_is_one_minimal_request_and_preserves_credentials(self):
+    def test_warmup_is_one_web_search_request_and_preserves_credentials(self):
         from unittest.mock import MagicMock
         accounts.save_profile("personal", self.active)
         opener = MagicMock()
         opener.open.return_value.__enter__.return_value = BytesIO(
-            b'data: {"type":"response.created"}\n\ndata: {"type":"response.completed"}\n\n')
-        with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
-            self.assertEqual(self.request("/api/warmup", body={"name": "personal"})[0], 200)
+            b'data: {"type":"response.output_item.done","item":{"type":"web_search_call","status":"completed"}}\n\n'
+            b'data: {"type":"response.completed","response":{"usage":{"output_tokens":200}}}\n\n')
+        with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener), \
+             patch.object(accounts_web, "quota_for", side_effect=[{"five_hour":{"remaining":100,"reset":123}}, {"five_hour":{"remaining":99,"reset":123}}]):
+            status, content = self.request("/api/warmup", body={"name": "personal"})
+            self.assertEqual(status, 200)
+            self.assertTrue(json.loads(content)["web_search"])
+            self.assertTrue(json.loads(content)["quota_decreased"])
+            self.assertEqual(json.loads(content)["output_tokens"], 200)
             self.assertEqual(self.request("/api/warmup", body={"name": "personal"})[0], 400)
         opener.open.assert_called_once()
         sent = opener.open.call_args.args[0]
         payload = json.loads(sent.data)
         self.assertEqual(sent.full_url, "https://chatgpt.com/backend-api/codex/responses")
-        self.assertEqual(payload["tools"], [])
+        self.assertEqual(payload["tools"], [{"type":"web_search"}])
+        self.assertEqual(payload["tool_choice"], {"type":"web_search"})
         self.assertFalse(payload["store"])
         self.assertEqual(payload["reasoning"], {"effort": "low"})
         self.assertEqual(accounts.read_active()[1], self.active)
@@ -241,14 +248,38 @@ class DashboardTests(unittest.TestCase):
                     "sample-secret", {}, BytesIO(b"sample-secret"))
                 with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
                     with self.assertRaises(accounts_web.DashboardError) as error:
-                        accounts_web.warmup_for("personal")
+                        accounts_web.warmup_request(json.loads(self.active)["tokens"])
                 self.assertNotIn("sample-secret", str(error.exception))
                 opener.open.assert_called_once()
         opener = MagicMock()
         opener.open.return_value.__enter__.return_value = BytesIO(b'data: {"type":"response.failed"}\n')
         with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
             with self.assertRaises(accounts_web.DashboardError):
+                accounts_web.warmup_request(json.loads(self.active)["tokens"])
+
+    def test_warmup_does_not_repeat_when_percent_is_unchanged(self):
+        accounts.save_profile("personal", self.active)
+        quota = {"five_hour": {"remaining": 100, "reset": 123}}
+        with patch.object(accounts_web, "quota_for", return_value=quota), \
+             patch.object(accounts_web, "warmup_request", return_value={"web_search": True, "output_tokens": 200}) as inference:
+            result = accounts_web.warmup_for("personal")
+        inference.assert_called_once()
+        self.assertEqual(result["requests"], 1)
+        self.assertFalse(result["quota_decreased"])
+
+    def test_warmup_skips_unmeasurable_quota_and_does_not_claim_search(self):
+        accounts.save_profile("personal", self.active)
+        with patch.object(accounts_web, "quota_for", return_value={"error": "Unavailable"}), \
+             patch.object(accounts_web, "warmup_request") as inference:
+            with self.assertRaises(accounts_web.DashboardError):
                 accounts_web.warmup_for("personal")
+        inference.assert_not_called()
+        from unittest.mock import MagicMock
+        opener = MagicMock()
+        opener.open.return_value.__enter__.return_value = BytesIO(b'data: {"type":"response.completed"}\n')
+        with patch.object(accounts_web.urllib.request, "build_opener", return_value=opener):
+            result = accounts_web.warmup_request(json.loads(self.active)["tokens"])
+        self.assertFalse(result["web_search"])
 
     def test_reset_requires_valid_request_and_posts_once_with_same_id(self):
         accounts.save_profile("personal", self.active)
