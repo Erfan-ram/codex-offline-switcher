@@ -20,7 +20,7 @@
       <button class="nav-button" data-view="transfer"><span class="nav-icon" aria-hidden="true">⇄</span> پشتیبان‌گیری و انتقال</button>
     </nav>
     <div class="sidebar-footer">
-      <button class="nav-button" data-action="update"><span class="nav-icon" aria-hidden="true">↻</span> به‌روزرسانی برنامه</button>
+      <button class="nav-button" data-action="update" id="app-update-button"><span class="nav-icon" aria-hidden="true">↻</span> به‌روزرسانی برنامه<span class="update-badge" id="app-update-badge" hidden>جدید</span></button>
       <button class="nav-button" data-action="terminal"><span class="nav-icon terminal-icon" aria-hidden="true">›_</span> حالت ترمینال</button>
       <div class="local-status"><span></span> در حال اجرا روی این دستگاه</div>
     </div>
@@ -34,6 +34,7 @@
 
     <div class="workspace">
       <div id="notice" class="notice" role="status" hidden></div>
+      <div class="update-banner" id="app-update-banner" role="status" hidden><span>نسخهٔ جدید برنامه آمادهٔ نصب است.</span><button class="text-button" data-action="update">بررسی و نصب</button></div>
 
       <section id="accounts-view" aria-labelledby="accounts-title">
         <div class="heading">

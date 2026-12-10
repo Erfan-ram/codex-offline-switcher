@@ -27,6 +27,9 @@ button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .48; }
 :focus-visible { outline: 2px solid var(--mint); outline-offset: 3px; }
 .quota-login-required { color: #f3a6ac; font-size: .76rem; line-height: 1.8; display: inline-block; text-align: center; }
+.update-badge { margin-inline-start: auto; padding: 2px 7px; border-radius: 20px; background: #a5efc0; color: #173a26; font-size: .65rem; font-weight: 700; }
+.update-banner { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 18px; padding: 11px 16px; border: 1px solid #54816a; background: #20382b; color: #d0f4dd; border-radius: 10px; font-size: .84rem; }
+.update-banner .text-button { font-size: .8rem; white-space: nowrap; }
 h1, h2, p { margin: 0; }
 
 .sidebar {

@@ -92,3 +92,5 @@ The terminal and live quota check have been exercised on Windows. Account change
 Press **B — Export all** and choose a destination folder. On the other computer, run this version and press **G — Import all** to select the group ZIP. Every profile checksum is verified before importing starts. Matching accounts update their existing profile. A conflicting name for a different account receives a numeric suffix. Imported profiles do not become active automatically.
 
 Command-line alternatives are --export-all and --import-all /path/to/group.zip. These are available on Windows, macOS and Linux. Group exports contain credentials for every saved account. Keep them private.
+
+The dashboard checks for application updates on startup, every five minutes while visible, and when returning to the tab. A new-version badge beside the sidebar update button and a banner indicate an available update. Installation still requires your confirmation. Background check failures preserve the last known update status and do not interrupt account operations.

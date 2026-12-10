@@ -41,6 +41,36 @@ test('auto refresh has one 60-second timer and remembers on/off', () => {
   assert.equal(app.nodes.get('auto-refresh')['aria-checked'], 'false');
 });
 
+test('background update check shows badge and banner and clears them when current', async () => {
+  const app = dashboard();
+  app.context.nextVersion = {available:true, latest:'a'.repeat(40)};
+  app.run('request = async () => nextVersion;');
+  await app.run('pollAppUpdate()');
+  assert.equal(app.nodes.get('app-update-badge').hidden, false);
+  assert.equal(app.nodes.get('app-update-banner').hidden, false);
+  app.context.nextVersion = {available:false, latest:'a'.repeat(40)};
+  await app.run('pollAppUpdate()');
+  assert.equal(app.nodes.get('app-update-badge').hidden, true);
+  assert.equal(app.nodes.get('app-update-banner').hidden, true);
+});
+
+test('background update failure preserves known badge and avoids overlapping checks', async () => {
+  const app = dashboard();
+  app.run('renderUpdateAvailability({available:true,latest:"abcdef0"}); request = async () => { throw new Error("offline"); };');
+  await app.run('pollAppUpdate()');
+  assert.equal(app.nodes.get('app-update-badge').hidden, false);
+  assert.equal(app.run('state.updateChecking'), false);
+  let resolve;
+  let calls = 0;
+  app.context.waitForVersion = () => { calls++; return new Promise(done => { resolve = done; }); };
+  app.run('request = waitForVersion;');
+  const first = app.run('pollAppUpdate()');
+  await app.run('pollAppUpdate()');
+  assert.equal(calls, 1);
+  resolve({available:false,latest:'abcdef0'});
+  await first;
+});
+
 test('post-action quota waits for an old read then requests fresh quota with polling off', async () => {
   const app = dashboard();
   const resolvers = [];

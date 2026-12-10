@@ -5,7 +5,7 @@ const token = document.querySelector('meta[name="codex-token"]').content;
 const state = {
   profiles: [], active: null, selected: null, quota: new Map(), pending: new Set(),
   refreshing: false, action: null, busy: false, quotaTasks: new Map(),
-  autoRefresh: true, refreshTimer: null, restarting: false,
+  autoRefresh: true, refreshTimer: null, restarting: false, updateChecking: false,
 };
 const dialog = byId("action-dialog");
 const locale = "fa-IR";
@@ -549,6 +549,24 @@ function dialogBusy(busy) {
   dialog.querySelectorAll("button, select").forEach((control) => { control.disabled = busy; });
 }
 
+function renderUpdateAvailability(version) {
+  const available = Boolean(version.available);
+  byId("app-update-badge").hidden = !available;
+  byId("app-update-banner").hidden = !available;
+  byId("app-update-button").setAttribute("title", available
+    ? "نسخهٔ جدید " + version.latest.slice(0, 7) + " آمادهٔ نصب است" : "برنامه به‌روز است");
+}
+
+async function pollAppUpdate() {
+  if (state.updateChecking || state.busy || state.restarting || document.hidden) return;
+  state.updateChecking = true;
+  try {
+    const version = await request("update/check", {body: {}});
+    renderUpdateAvailability(version);
+  } catch { /* Keep the previous badge on a temporary network failure. */ }
+  finally { state.updateChecking = false; }
+}
+
 async function checkAppUpdate() {
   if (state.busy || state.restarting) return;
   openDialog("update");
@@ -556,6 +574,7 @@ async function checkAppUpdate() {
   dialogBusy(true);
   try {
     const version = await request("update/check", {body: {}});
+    renderUpdateAvailability(version);
     if (state.action !== action) return;
     action.version = version;
     byId("dialog-fields").append(element("div", {class: "import-identity"},
@@ -731,3 +750,6 @@ setAutoRefresh(state.autoRefresh, false);
 loadDashboard().then(() => {
   refreshLimits();
 }).catch((error) => notice(error.message, true));
+pollAppUpdate();
+setInterval(pollAppUpdate, 5 * 60_000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) pollAppUpdate(); });
