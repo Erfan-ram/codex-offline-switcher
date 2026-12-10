@@ -46,7 +46,7 @@ ACTION_ERRORS = {
     "/api/reset-options": "گرفتن فهرست اعتبارهای ریست ممکن نشد.",
     "/api/remove": "حذف پروفایل ممکن نشد.",
     "/api/save": "ذخیرهٔ حساب فعال ممکن نشد.",
-    "/api/sign-out": "خروج از حساب ممکن نشد.",
+    "/api/sign-out": "غیرفعال‌کردن حساب ممکن نشد.",
     "/api/switch": "تعویض حساب ممکن نشد.",
     "/api/terminal": "باز کردن ترمینال ممکن نشد. برنامهٔ ترمینال دستگاه رو بررسی کن.",
 }
@@ -59,6 +59,7 @@ PROFILE_ERRORS = {
     "The configured credential store": "ذخیره‌سازی اطلاعات ورود کدکس باید روی فایل تنظیم شده باشه.",
     "Unknown profile": "این پروفایل پیدا نشد.",
     "That profile is no longer saved": "این پروفایل دیگه ذخیره نیست.",
+    "Active authentication changed during": "حساب فعال حین عملیات تغییر کرد. صفحه را تازه کن و دوباره تلاش کن.",
     "Package SHA-256 does not match": "صحت اطلاعات ورود داخل فایل ZIP تأیید نشد.",
     "Close ": "کدکس، ChatGPT و VS Code رو ببند و دوباره تلاش کن.",
 }
@@ -152,8 +153,11 @@ def quota_for(name, *, allow_refresh=True):
 
 
 def refresh_saved_auth(name, *, expected=None):
-    with auth_recovery.refresh_lock():
-        return _refresh_saved_auth_locked(name, expected=expected)
+    try:
+        with accounts.auth_state_lock():
+            return _refresh_saved_auth_locked(name, expected=expected)
+    except accounts.AuthStateLockError as error:
+        raise auth_recovery.RecoveryError(str(error)) from None
 
 
 def _refresh_saved_auth_locked(name, *, expected=None):
@@ -520,7 +524,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
             return {"message": f"پروفایل «{name}» حذف شد. نسخهٔ بازیابی در پوشهٔ removed-profiles ذخیره شد."}
         if self.path == "/api/sign-out":
             accounts.change_account(None, print, confirm=False)
-            return {"message": "حساب فعالی روی این دستگاه باقی نمونده."}
+            return {"message": "حساب روی این دستگاه غیرفعال شد. برای فعال‌سازی دوباره، پروفایل را از فهرست انتخاب کن."}
         if self.path == "/api/terminal":
             open_terminal()
             return {"message": "ترمینال کدکس باز شد."}

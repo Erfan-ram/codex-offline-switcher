@@ -399,6 +399,41 @@ class DashboardTests(unittest.TestCase):
         backups = list((accounts.store_path() / "backups").iterdir())
         self.assertEqual([accounts.read_package(path) for path in backups], [self.active])
 
+    def test_web_deactivation_keeps_latest_credentials_for_offline_reactivation(self):
+        accounts.save_profile("personal", self.active)
+        auth_file = accounts.codex_home() / "auth.json"
+        latest = self.active.replace(b"sample-secret", b"refreshed-secret")
+        with (patch.object(accounts, "close_clients", side_effect=lambda: auth_file.write_bytes(latest)) as close,
+              patch.object(accounts, "assert_clients_closed"),
+              patch.object(accounts.urllib.request, "build_opener", side_effect=AssertionError("network access"))):
+            self.assertEqual(self.request("/api/sign-out", body={})[0], 200)
+            self.assertFalse(auth_file.exists())
+            self.assertEqual(accounts.read_saved("personal"), latest)
+            status, body = self.request("/api/dashboard")
+            self.assertEqual(status, 200)
+            self.assertIsNone(json.loads(body)["active"])
+            self.assertFalse(json.loads(body)["profiles"][0]["active"])
+            close.side_effect = None
+            self.assertEqual(self.request("/api/switch", body={"name": "personal"})[0], 200)
+            self.assertEqual(auth_file.read_bytes(), latest)
+
+    def test_terminal_o_saves_unsaved_account_before_deactivating_it(self):
+        with (patch.object(accounts, "can_redraw", return_value=False),
+              patch.object(accounts, "draw_screen"),
+              patch.object(accounts, "close_clients"),
+              patch.object(accounts, "assert_clients_closed"),
+              patch("builtins.input", side_effect=["o", "y", "s", "y", "q"])):
+            accounts.terminal_menu()
+        self.assertEqual(accounts.read_saved("account"), self.active)
+        self.assertEqual(accounts.read_active()[1], self.active)
+
+    def test_web_deactivation_does_not_clear_auth_when_snapshot_fails(self):
+        with (patch.object(accounts, "close_clients"),
+              patch.object(accounts, "assert_clients_closed"),
+              patch.object(accounts, "save_profile_record", side_effect=OSError("cannot write snapshot"))):
+            self.assertEqual(self.request("/api/sign-out", body={})[0], 400)
+        self.assertEqual(accounts.read_active()[1], self.active)
+
 
 class TerminalLaunchTests(unittest.TestCase):
     def test_mac_launches_command_file_in_terminal(self):

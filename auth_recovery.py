@@ -1,10 +1,7 @@
 """Direct OAuth refresh of saved credentials, with no CLI or login flow."""
 import base64
-from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
-import os
-import time
 import urllib.error
 import urllib.request
 import codex_accounts as accounts
@@ -19,43 +16,6 @@ class RecoveryError(ValueError):
     def __init__(self, message, *, login_required=False):
         super().__init__(message)
         self.login_required = login_required
-
-@contextmanager
-def refresh_lock():
-    """Serialize token exchange and persistence across switcher processes."""
-    root = accounts.store_path()
-    root.mkdir(parents=True, exist_ok=True, mode=0o700)
-    path = root / '.auth-refresh.lock'
-    if path.is_symlink():
-        raise RecoveryError('قفل تازه‌سازی معتبر نیست؛ پروفایل تغییر نکرد.')
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
-    with os.fdopen(fd, 'r+b') as handle:
-        if not os.fstat(handle.fileno()).st_size:
-            handle.write(b'0')
-            handle.flush()
-        deadline = time.monotonic() + 25
-        while True:
-            try:
-                handle.seek(0)
-                if os.name == 'nt':
-                    import msvcrt
-                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError:
-                if time.monotonic() >= deadline:
-                    raise RecoveryError('تازه‌سازی دیگری در جریان است؛ کمی بعد دوباره بررسی کن.') from None
-                time.sleep(.1)
-        try:
-            yield
-        finally:
-            if os.name == 'nt':
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-            else:
-                fcntl.flock(handle, fcntl.LOCK_UN)
 
 def _claims(token):
     try:

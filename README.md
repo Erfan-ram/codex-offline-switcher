@@ -64,10 +64,10 @@ The dashboard checks saved accounts on startup and shows remaining five-hour and
 | G | Import all profiles from a group ZIP |
 | R | Refresh all account quotas |
 | T | Display settings |
-| O | Sign out the active account on this computer |
+| O | Deactivate the active account on this computer |
 | Q or Esc | Exit |
 
-Letter shortcuts act immediately in an interactive terminal. Save open work before switching or signing out. Removal archives a profile in the local removed-profiles directory for recovery. A profile's removal leaves the active Codex sign-in in place.
+Letter shortcuts act immediately in an interactive terminal. Save open work before switching or deactivating an account. **O** and the web dashboard’s **غیرفعال‌کردن حساب** save the latest local sign-in to a profile before clearing the active sign-in file. If the account has no saved profile yet, the switcher creates one. Select that profile to reactivate it with the saved credentials. Deactivation does not send an OpenAI logout request. Removal archives a profile in the local removed-profiles directory for recovery. A profile's removal leaves the active Codex sign-in in place.
 
 ## Local account database
 

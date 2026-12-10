@@ -323,7 +323,9 @@ function render() {
   byId("active-name").textContent = state.active?.name || (state.active ? "حساب ذخیره‌نشده" : "حساب فعالی وجود نداره");
   byId("active-description").textContent = state.active
     ? [state.active.email, state.active.plan].filter(Boolean).join(" · ") || "در این دستگاه وارد شدی"
-    : "برای ذخیرهٔ حساب فعال، در کدکس وارد شو.";
+    : state.profiles.length
+      ? "برای فعال‌سازی دوباره، یک پروفایل ذخیره‌شده رو انتخاب کن."
+      : "برای ذخیرهٔ اولین حساب، در کدکس وارد شو.";
   byId("sign-out").hidden = !state.active;
   document.querySelectorAll('[data-action="save"]').forEach((control) => { control.disabled = !state.active; });
   byId("save-unsaved").hidden = !state.active || Boolean(state.active.name);
@@ -440,7 +442,9 @@ function openDialog(action, targetName = state.selected) {
     import: ["وارد کردن پروفایل‌ها", "فایل ZIP را انتخاب کن یا روی صفحه بینداز. ابتدا مشخصات حساب‌ها را بررسی کن.", "تأیید و ذخیره"],
     switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهات رو ذخیره کن. برنامه‌های کدکس و VS Code ممکنه موقع تعویض حساب بسته بشن.", "تعویض حساب"],
     remove: [`پروفایل «${name}» حذف بشه؟`, "اگر سهمیه در دسترس نیست، اول «تازه‌سازی ورود» را امتحان کن؛ شاید فقط توکن منقضی شده باشد. در صورت حذف، یک نسخه برای بازیابی روی دستگاه می‌ماند.", "حذف «" + name + "»"],
-    "sign-out": ["از حساب فعال روی این دستگاه خارج می‌شی؟", "اول کارهات رو ذخیره کن. ممکنه برنامه‌های کدکس و VS Code بسته بشن. پروفایل‌های ذخیره‌شده همچنان در دسترس هستن.", "خروج از حساب"],
+    "sign-out": [name ? `حساب «${name}» روی این دستگاه غیرفعال بشه؟` : "حساب فعال روی این دستگاه غیرفعال بشه؟",
+      "آخرین اطلاعات ورود در پروفایل ذخیره می‌شه تا بتونی دوباره فعالش کنی. اول کارهات رو ذخیره کن؛ ممکنه کدکس و VS Code بسته بشن.",
+      "غیرفعال‌کردن روی این دستگاه"],
   };
   const [title, description, submit] = settings[action];
   state.action = {type: action, name, attempts: action === "reset" ? new Map() : undefined};
@@ -620,7 +624,9 @@ byId("action-form").addEventListener("submit", async (event) => {
     }
     dialog.close();
     notice(type === "import" ? `${numberFormat.format(result.imported)} پروفایل وارد شد.` : result.message);
-    await loadDashboard(type === "save" ? fields.get("name").trim().toLowerCase() : undefined);
+    const preferred = type === "save" ? fields.get("name").trim().toLowerCase() :
+      type === "sign-out" ? name : undefined;
+    await loadDashboard(preferred);
   } catch (error) {
     if (dialog.open) setDialogError(error.message);
     else notice(error.message, true);
@@ -628,9 +634,8 @@ byId("action-form").addEventListener("submit", async (event) => {
     dialogBusy(false);
     if (state.action?.type === "import" && !state.action.preview) byId("dialog-submit").disabled = true;
     // Action updates work even when automatic polling is turned off.
-    if (type === "update") { /* The refreshed page loads quota after restart. */ }
-    else if (["warmup", "reset", "refresh-auth"].includes(type)) await refreshActionQuota(name);
-    else for (const profile of state.profiles) checkQuota(profile.name);
+    if (["warmup", "reset", "refresh-auth"].includes(type)) await refreshActionQuota(name);
+    else if (type !== "sign-out" && type !== "update") for (const profile of state.profiles) checkQuota(profile.name);
   }
 });
 
@@ -681,7 +686,8 @@ document.addEventListener("click", async (event) => {
     selectProfile(profile);
     [...document.querySelectorAll(".profile-button")].find((item) => item.dataset.profile === profile)?.focus();
   }
-  if (["save", "import", "remove", "switch", "sign-out", "warmup", "refresh-auth"].includes(action)) openDialog(action, actionName);
+  if (action === "sign-out") openDialog(action, state.active?.name ?? null);
+  if (["save", "import", "remove", "switch", "warmup", "refresh-auth"].includes(action)) openDialog(action, actionName);
   if (action === "terminal") {
     target.disabled = true;
     try {

@@ -457,33 +457,102 @@ def assert_clients_closed():
         raise ValueError(f"Close remaining clients and retry: {names}.")
 
 
+class AuthStateLockError(ValueError):
+    """The shared authentication lock could not be acquired."""
+
+
+@contextmanager
+def auth_state_lock():
+    """Serialize local account changes and credential refreshes across processes."""
+    root = store_path()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    path = root / '.auth-refresh.lock'
+    if path.is_symlink():
+        raise AuthStateLockError("قفل اطلاعات ورود معتبر نیست؛ پروفایل تغییر نکرد.")
+    fd = os.open(path, os.O_CREAT | os.O_RDWR | getattr(os, 'O_NOFOLLOW', 0), 0o600)
+    with os.fdopen(fd, 'r+b') as handle:
+        if not os.fstat(handle.fileno()).st_size:
+            handle.write(b'0')
+            handle.flush()
+        deadline = time.monotonic() + 25
+        while True:
+            try:
+                handle.seek(0)
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise AuthStateLockError("عملیات دیگری روی اطلاعات ورود در جریانه؛ کمی بعد دوباره تلاش کن.") from None
+                time.sleep(.1)
+        try:
+            yield
+        finally:
+            if os.name == 'nt':
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 def change_account(name, notify, *, confirm=True):
-    target = read_saved(name) if name is not None else None
     location = codex_home()
     path = location / "auth.json"
     assert_file_storage(location)
     if path.is_symlink():
         raise ValueError("The active auth.json is a filesystem link.")
-    if name is None and not path.exists():
-        return "Already signed out."
+    expected_active = None
+    if name is None:
+        try:
+            expected_active = identity(path.read_bytes())
+        except FileNotFoundError:
+            return "No account is active on this device."
+    else:
+        read_saved(name)
     if confirm and input("Save your work. Codex clients and VS Code may close. Continue [y/N]? ").strip().lower() != "y":
         return "Cancelled."
     notify("Closing Codex clients and checking for running processes...")
     close_clients()
+    with auth_state_lock():
+        return update_local_auth(name, path, expected_active, notify)
+
+
+def remember_active_account(data, fingerprint, *, keep_unsaved):
+    with account_database(write=True) as db:
+        profiles = dict(db.execute("SELECT name, fingerprint FROM profiles"))
+        name = next((label for label, saved in profiles.items() if saved == fingerprint), None)
+        if name is None and keep_unsaved:
+            name = "account"
+            suffix = 2
+            while name in profiles:
+                name = f"account-{suffix}"
+                suffix += 1
+        if name is not None:
+            save_profile_record(db, name, data)
+        return name
+
+
+def update_local_auth(name, path, expected_active, notify):
+    location = path.parent
     assert_file_storage(location)
     if path.is_symlink():
         raise ValueError("The active auth.json is a filesystem link.")
+    target = read_saved(name) if name is not None else None
     before = path.read_bytes() if path.exists() else None
+    fingerprint = identity(before) if before is not None else None
+    if expected_active is not None and fingerprint != expected_active:
+        raise ValueError("Active authentication changed during the operation. Retry.")
     if before is not None:
-        fingerprint = identity(before)
         backup = f"{datetime.now(timezone.utc):%Y%m%dT%H%M%SZ}-{uuid.uuid4().hex[:8]}"
         notify("Saving a backup of the current account...")
         saved = publish(store_path() / "backups", backup, lambda stage: write_files(stage, before))
-        current = next((label for label, value in profile_ids().items() if value == fingerprint), None)
-        if current:
-            save_profile(current, before)
-            if name == current:
-                return f"{current} is already active."
+        current = remember_active_account(before, fingerprint, keep_unsaved=name is None)
+        if name is not None and name == current:
+            return f"{current} is already active."
     # Use a private staging directory on the destination volume for atomic replacement.
     notify("Updating the local sign-in file...")
     with tempfile.TemporaryDirectory(prefix=".account-switch-", dir=location) as temporary:
@@ -497,7 +566,8 @@ def change_account(name, notify, *, confirm=True):
             path.unlink(missing_ok=True)
         else:
             staged.replace(path)
-    message = f"Active account: {name}. Reopen Codex." if name else "Signed out locally. Saved profiles are available."
+    message = (f"Active account: {name}. Reopen Codex." if name else
+               f"Account deactivated on this device. Select '{current}' to reactivate it.")
     return f"{message}\nBackup: {saved}" if before is not None else message
 
 
@@ -1161,6 +1231,8 @@ def terminal_menu():
                     status = show_quotas(redraw, layout == "inline", notify, inline_results)
                 elif choice == "o":
                     status = change_account(None, notify)
+                    for label in sorted(profile_ids()):
+                        inline_results.setdefault(label, ["  Press C to check quota."])
                 elif choice == "d":
                     status = remove_profile(name)
                     if name not in profile_ids():
