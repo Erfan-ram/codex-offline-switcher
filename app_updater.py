@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import urllib.request
+import urllib.error
 from urllib.parse import urlparse
 import uuid
 from zipfile import ZipFile, BadZipFile
@@ -36,13 +37,23 @@ class GithubRedirect(urllib.request.HTTPRedirectHandler):
 
 def fetch(url, limit):
     request = urllib.request.Request(url, headers={"User-Agent": "Codex-Offline-Switcher-Updater",
-                                                  "Accept": "application/vnd.github+json"})
+                                                  "Accept": "application/vnd.github+json",
+                                                  "Cache-Control": "no-cache"})
     try:
         with urllib.request.build_opener(GithubRedirect()).open(request, timeout=20) as response:
             data = response.read(limit + 1)
         if len(data) > limit:
             raise UpdateError("حجم فایل به‌روزرسانی بیش از حد مجاز است.")
         return data
+    except urllib.error.HTTPError as error:
+        status = error.code
+        limited = error.headers.get("X-RateLimit-Remaining") == "0"
+        error.close()
+        if status == 429 or limited:
+            raise UpdateError("محدودیت موقت درخواست‌های گیت‌هاب؛ کمی بعد دوباره بررسی کن.") from None
+        if status == 404:
+            raise UpdateError("مخزن یا نسخه در گیت‌هاب پیدا نشد (404)؛ آدرس یا دسترسی مخزن را بررسی کن.") from None
+        raise UpdateError(f"گیت‌هاب دانلود را نپذیرفت (HTTP {status})؛ دوباره تلاش کن.") from None
     except OSError:
         raise UpdateError("دریافت نسخه از گیت‌هاب ممکن نشد؛ اتصال اینترنت یا محدودیت گیت‌هاب را بررسی کن.") from None
 
@@ -56,8 +67,14 @@ def current_version(root):
 
 
 def check(root):
+    # The commit-detail endpoint includes patches and can exceed the response limit.
+    # The list endpoint contains metadata only, including the exact main SHA.
+    contents = fetch(f"https://api.github.com/repos/{REPO}/commits?sha=main&per_page=1", 1024 * 1024)
     try:
-        metadata = json.loads(fetch(f"https://api.github.com/repos/{REPO}/commits/main", 1024 * 1024))
+        commits = json.loads(contents)
+        if not isinstance(commits, list) or not commits:
+            raise ValueError
+        metadata = commits[0]
         sha = metadata["sha"]
         if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
             raise ValueError

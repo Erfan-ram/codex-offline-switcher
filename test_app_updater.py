@@ -113,8 +113,20 @@ class UpdaterTests(unittest.TestCase):
 
     def test_check_reports_exact_commit_and_fixed_main_source(self):
         response = {"sha": SHA, "commit": {"message": "Improve dashboard\nMore details"}}
-        with patch.object(updater, "fetch", return_value=json.dumps(response).encode()) as fetch:
+        with patch.object(updater, "fetch", return_value=json.dumps([response]).encode()) as fetch:
             result = updater.check(self.root)
         self.assertEqual(result["latest"], SHA)
         self.assertEqual(result["summary"], "Improve dashboard")
-        self.assertIn("/commits/main", fetch.call_args.args[0])
+        self.assertIn("/commits?sha=main&per_page=1", fetch.call_args.args[0])
+
+    def test_download_error_is_not_misreported_as_invalid_metadata(self):
+        with patch.object(updater, "fetch", side_effect=updater.UpdateError("download limit")):
+            with self.assertRaisesRegex(updater.UpdateError, "download limit"):
+                updater.check(self.root)
+
+    def test_invalid_metadata_is_rejected_without_exposing_response(self):
+        for response in (b'<html>proxy error</html>', b'[]', b'{"secret":"private"}'):
+            with patch.object(updater, "fetch", return_value=response):
+                with self.assertRaises(updater.UpdateError) as error:
+                    updater.check(self.root)
+                self.assertNotIn('private', str(error.exception))
