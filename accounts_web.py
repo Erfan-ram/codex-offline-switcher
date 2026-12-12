@@ -458,6 +458,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.authorized(post=True, api=True):
             return
+        restart = False
         try:
             if self.path in ("/api/import", "/api/import-preview"):
                 contents = self.request_body("application/zip", MAX_UPLOAD)
@@ -476,8 +477,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     result = app_updater.check(Path(accounts.__file__).resolve().parent)
                 elif self.path == "/api/update/apply":
                     with self.server.actions:
+                        if self.server.restart_requested:
+                            raise DashboardError("نسخهٔ جدید نصب شده و برنامه در حال راه‌اندازی دوباره است.")
                         result = app_updater.apply(Path(accounts.__file__).resolve().parent, body.get("commit"))
-                        self.server.restart_requested = result["updated"]
+                        restart = self.server.restart_requested = result["updated"]
                 elif self.path == "/api/quota":
                     result = quota_for(name)
                 elif self.path == "/api/reset-options":
@@ -504,13 +507,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             return
                         result = self.apply_action(name)
             self.send_json(result)
-            if self.path == "/api/update/apply" and self.server.restart_requested:
-                self.wfile.flush()
-                Thread(target=self.server.shutdown, daemon=True).start()
         except (BrokenPipeError, ConnectionResetError):
             return
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             self.send_json({"error": localized_error(error, self.path)}, HTTPStatus.BAD_REQUEST)
+        finally:
+            if restart:
+                Thread(target=self.server.shutdown, daemon=True).start()
 
     def apply_action(self, name):
         if self.path == "/api/save":

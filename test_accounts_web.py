@@ -6,7 +6,7 @@ from pathlib import Path
 import shlex
 import sys
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 from zipfile import ZipFile
@@ -75,6 +75,16 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertTrue(json.loads(content)["available"])
             check.assert_called_once()
+
+    def test_installed_update_restarts_even_if_browser_disconnects(self):
+        restart = Event()
+        with (patch.object(accounts_web.app_updater, "apply", return_value={"updated": True}),
+              patch.object(accounts_web.DashboardHandler, "send_json", side_effect=BrokenPipeError),
+              patch.object(self.server, "shutdown", side_effect=restart.set)):
+            with self.assertRaises(http.client.RemoteDisconnected):
+                self.request("/api/update/apply", body={"commit": "a" * 40})
+            self.assertTrue(restart.wait(timeout=2))
+        self.assertTrue(self.server.restart_requested)
 
     def test_web_and_terminal_share_profiles_and_zip_format(self):
         self.assertEqual(self.request("/api/save", body={"name": "personal"})[0], 200)

@@ -553,8 +553,9 @@ function renderUpdateAvailability(version) {
   const available = Boolean(version.available);
   byId("app-update-badge").hidden = !available;
   byId("app-update-banner").hidden = !available;
-  byId("app-update-button").setAttribute("title", available
-    ? "نسخهٔ جدید " + version.latest.slice(0, 7) + " آمادهٔ نصب است" : "برنامه به‌روز است");
+  const title = version.installable === false ? "به‌روزرسانی نسخهٔ توسعه از طریق Git" :
+    available ? "نسخهٔ جدید " + version.latest.slice(0, 7) + " آمادهٔ نصب است" : "برنامه به‌روز است";
+  byId("app-update-button").setAttribute("title", title);
 }
 
 async function pollAppUpdate() {
@@ -577,6 +578,10 @@ async function checkAppUpdate() {
     renderUpdateAvailability(version);
     if (state.action !== action) return;
     action.version = version;
+    if (version.installable === false) {
+      byId("dialog-description").textContent = "این نسخه از مخزن Git اجرا شده. برای به‌روزرسانی از git pull استفاده کن و برنامه را دوباره اجرا کن.";
+      return;
+    }
     byId("dialog-fields").append(element("div", {class: "import-identity"},
       element("span", {}, "نسخهٔ فعلی: " + (version.current?.slice(0, 7) || "ثبت نشده")),
       element("strong", {}, "آخرین نسخه: " + version.latest.slice(0, 7)),

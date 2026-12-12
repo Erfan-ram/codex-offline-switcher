@@ -67,6 +67,8 @@ def current_version(root):
 
 
 def check(root):
+    if (Path(root) / ".git").exists():
+        return {"available": False, "installable": False}
     # The commit-detail endpoint includes patches and can exceed the response limit.
     # The list endpoint contains metadata only, including the exact main SHA.
     contents = fetch(f"https://api.github.com/repos/{REPO}/commits?sha=main&per_page=1", 1024 * 1024)
@@ -85,7 +87,7 @@ def check(root):
     except (ValueError, KeyError, TypeError, IndexError):
         raise UpdateError("اطلاعات نسخهٔ گیت‌هاب معتبر نیست.") from None
     current = current_version(root)
-    return {"current": current, "latest": sha, "available": current != sha, "summary": message,
+    return {"current": current, "latest": sha, "available": current != sha, "installable": True, "summary": message,
             "repository": f"https://github.com/{REPO}", "branch": "main"}
 
 
@@ -94,7 +96,9 @@ def _runtime_file(name):
     if not path.parts:
         return False
     if len(path.parts) == 1:
-        return (path.suffix == ".py" and not path.name.startswith("test_")) or path.name in {"README.md", "LICENSE"}
+        return (path.suffix == ".py" and not path.name.startswith("test_")) or path.name in {
+            "README.md", "LICENSE", "Close-CodexAndVSCode.ps1"
+        }
     return path.parts[0] == "web" and path.suffix.lower() in {".html", ".css", ".js", ".svg", ".png", ".ico", ".webp", ".woff2", ".txt"}
 
 

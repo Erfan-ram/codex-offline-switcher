@@ -38,11 +38,13 @@ class UpdaterTests(unittest.TestCase):
     def test_apply_changes_only_runtime_and_keeps_backup_and_user_data(self):
         old = {name: (self.root / name).read_bytes() for name in updater.REQUIRED}
         data_names = ["accounts.sqlite3", "auth.json", "config.toml", "settings.json", "profiles/keep/auth.json", "backups/keep.txt"]
-        bundle = archive({name: b"do not install" for name in data_names})
+        bundle = archive({**dict.fromkeys(data_names, b"do not install"),
+                          "Close-CodexAndVSCode.ps1": b"# updated launcher"})
         with patch.object(updater, "check", return_value=self.metadata), patch.object(updater, "fetch", return_value=bundle):
             result = updater.apply(self.root, SHA)
         self.assertTrue(result["updated"])
         self.assertEqual(updater.current_version(self.root), SHA)
+        self.assertEqual((self.root / "Close-CodexAndVSCode.ps1").read_bytes(), b"# updated launcher")
         for name in data_names:
             self.assertEqual((self.root / name).read_bytes(), b"private user data")
         for name in updater.REQUIRED:
@@ -118,6 +120,12 @@ class UpdaterTests(unittest.TestCase):
         self.assertEqual(result["latest"], SHA)
         self.assertEqual(result["summary"], "Improve dashboard")
         self.assertIn("/commits?sha=main&per_page=1", fetch.call_args.args[0])
+
+    def test_checkout_check_does_not_offer_install_or_contact_github(self):
+        (self.root / ".git").write_text("gitdir: other")
+        with patch.object(updater, "fetch") as fetch:
+            self.assertEqual(updater.check(self.root), {"available": False, "installable": False})
+        fetch.assert_not_called()
 
     def test_download_error_is_not_misreported_as_invalid_metadata(self):
         with patch.object(updater, "fetch", side_effect=updater.UpdateError("download limit")):
