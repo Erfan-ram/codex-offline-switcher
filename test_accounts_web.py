@@ -433,7 +433,7 @@ class DashboardTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(accounts.read_active()[1], self.active)
 
-    def test_mac_opens_codex_after_each_switch_even_without_a_running_codex_process(self):
+    def test_mac_reopens_only_clients_that_were_running(self):
         other = self.active.replace(b"sample-account", b"another-account")
         accounts.save_profile("personal", self.active)
         accounts.save_profile("work", other)
@@ -442,8 +442,7 @@ class DashboardTests(unittest.TestCase):
         editor = ["/usr/bin/open", "-a", "/Applications/Visual Studio Code.app"]
         expected = iter([
             (other, [("Visual Studio Code", editor), ("Codex", running)]),
-            (self.active, [("Visual Studio Code", editor), ("Codex", fallback)]),
-            (other, [("Codex", fallback)]),
+            (self.active, [("Visual Studio Code", editor)]),
         ])
 
         def reopen(targets):
@@ -460,7 +459,8 @@ class DashboardTests(unittest.TestCase):
               patch.object(accounts, "reopen_clients", side_effect=reopen) as launch):
             for name in ("work", "personal", "work"):
                 self.assertEqual(self.request("/api/switch", body={"name": name})[0], 200)
-        self.assertEqual(launch.call_count, 3)
+        self.assertEqual(launch.call_count, 2)
+        self.assertEqual(accounts.read_active()[1], other)
 
     def test_web_deactivation_keeps_latest_credentials_for_offline_reactivation(self):
         accounts.save_profile("personal", self.active)
@@ -502,6 +502,50 @@ class DashboardTests(unittest.TestCase):
 
 
 class TerminalLaunchTests(unittest.TestCase):
+    def setUp(self):
+        # Never let a platform-simulation test close or launch real desktop apps.
+        self.enterContext(patch.object(accounts.subprocess, "run", side_effect=AssertionError("Unmocked subprocess.run in test")))
+        self.enterContext(patch.object(accounts.subprocess, "Popen", side_effect=AssertionError("Unmocked subprocess.Popen in test")))
+
+    def test_windows_packaged_chatgpt_uses_registered_app_activation(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        chatgpt = root / "WindowsApps" / "OpenAI.Codex_version" / "ChatGPT.exe"
+        editor = root / "Code.exe"
+        chatgpt.parent.mkdir(parents=True)
+        chatgpt.write_bytes(b"")
+        editor.write_bytes(b"")
+        data = json.dumps([{"Path": str(chatgpt), "AppId": "OpenAI.Codex_family!App"},
+                           {"Path": str(editor), "AppId": None}])
+        with patch.object(accounts.subprocess, "check_output", return_value=data):
+            targets = accounts.windows_restart_targets("pwsh", [(1,"ChatGPT","ChatGPT.exe"),(2,"Code","Code.exe")])
+        self.assertEqual(targets["ChatGPT"][1], "shell:AppsFolder\\OpenAI.Codex_family!App")
+        self.assertEqual(Path(targets["ChatGPT"][0]).name, "explorer.exe")
+        self.assertEqual(targets["Code"], [str(editor)])
+        self.assertNotIn("Codex", targets)
+
+    def test_windows_never_adds_an_app_absent_from_running_snapshot(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        chatgpt = root / "ChatGPT.exe"
+        chatgpt.write_bytes(b"")
+        with patch.object(accounts.subprocess, "check_output", return_value=json.dumps({"Path":str(chatgpt),"AppId":None})):
+            self.assertEqual(accounts.windows_restart_targets("pwsh", [(1,"Code","Code.exe")]), {})
+        with patch.object(accounts.subprocess, "check_output") as query:
+            self.assertEqual(accounts.windows_restart_targets("pwsh", []), {})
+        query.assert_not_called()
+
+    def test_windows_does_not_directly_execute_unresolved_windowsapps_binary(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        executable = root / "WindowsApps" / "ChatGPT.exe"
+        executable.parent.mkdir()
+        executable.write_bytes(b"")
+        with patch.object(accounts.subprocess, "check_output", return_value=json.dumps({"Path":str(executable),"AppId":None})):
+            self.assertEqual(accounts.windows_restart_targets("pwsh", [(1,"ChatGPT","ChatGPT.exe")]), {})
+
+    def test_mac_closed_codex_is_not_inserted_into_restart_targets(self):
+        with patch.object(accounts.sys, "platform", "darwin"):
+            self.assertEqual(accounts.switch_restart_targets({}), {})
+            self.assertEqual(accounts.switch_restart_targets({"Code":["open","Code"]}), {"Code":["open","Code"]})
+
     def test_mac_waits_for_vscode_and_its_helpers_before_signalling_other_clients(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         bundle = root / "Visual Studio Code.app"
@@ -527,6 +571,7 @@ class TerminalLaunchTests(unittest.TestCase):
         with (patch.object(accounts.sys, "platform", "darwin"),
               patch.object(accounts, "matching_processes", return_value=[editor]),
               patch.object(accounts.subprocess, "check_output", return_value="101"),
+              patch.object(accounts.subprocess, "run"),
               patch.object(accounts.time, "monotonic", side_effect=[0, 16]),
               patch.object(accounts.os, "kill") as signal_process):
             with self.assertRaisesRegex(ValueError, "VS Code did not quit normally"):

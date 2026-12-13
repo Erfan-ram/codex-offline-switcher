@@ -419,19 +419,46 @@ def matching_processes():
 
 
 def windows_restart_targets(runtime, running):
+    if not running:
+        return {}
     pids = ",".join(str(pid) for pid, _, _ in running)
     process_names = {name.casefold() for _, name, _ in running}
     script = (
         f"Get-Process -Id {pids} -ErrorAction SilentlyContinue | "
         "Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId "
         "-and $_.MainWindowHandle -ne 0 -and $_.Path } | "
-        "ForEach-Object { $_.Path }"
+        "ForEach-Object { "
+        "$exe = $_.Path; $aumid = $null; "
+        "if ($exe -like '*\\WindowsApps\\*') { "
+        "$package = Get-AppxPackage | Where-Object { $_.InstallLocation -and "
+        "$exe.StartsWith($_.InstallLocation + '\\', [System.StringComparison]::OrdinalIgnoreCase) } | Select-Object -First 1; "
+        "if ($package) { $manifest = Get-AppxPackageManifest -Package $package.PackageFullName; "
+        "foreach ($entry in $manifest.Package.Applications.Application) { "
+        "if ($entry.Executable -and [System.IO.Path]::GetFullPath((Join-Path $package.InstallLocation $entry.Executable)) -eq $exe) { "
+        "$aumid = $package.PackageFamilyName + '!' + $entry.Id; break } } } }; "
+        "[PSCustomObject]@{ Path = $exe; AppId = $aumid } } | ConvertTo-Json -Compress"
     )
-    output = subprocess.check_output([str(runtime), "-NoProfile", "-Command",
+    # The Windows Appx module cannot load in some PowerShell 7 installations.
+    windows_powershell = Path(os.environ.get("SystemRoot", "C:/Windows")) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+    query_runtime = windows_powershell if windows_powershell.is_file() else runtime
+    output = subprocess.check_output([str(query_runtime), "-NoProfile", "-Command",
         "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + script],
         text=True, encoding="utf-8", timeout=10)
-    return {path.stem: [str(path)] for path in map(Path, output.splitlines())
-            if path.stem.casefold() in process_names and path.is_file()}
+    records = json.loads(output) if output.strip() else []
+    if isinstance(records, dict):
+        records = [records]
+    targets = {}
+    for record in records:
+        path = Path(record["Path"])
+        if path.stem.casefold() not in process_names or not path.is_file():
+            continue
+        app_id = record.get("AppId")
+        if app_id and re.fullmatch(r"[A-Za-z0-9_.-]+![A-Za-z0-9_.-]+", app_id):
+            explorer = Path(os.environ.get("SystemRoot", "C:/Windows")) / "explorer.exe"
+            targets[path.stem] = [str(explorer), "shell:AppsFolder\\" + app_id]
+        elif "windowsapps" not in {part.casefold() for part in path.parts}:
+            targets[path.stem] = [str(path)]
+    return targets
 
 
 def mac_desktop_bundle(name, command):
@@ -517,7 +544,7 @@ def close_clients(*, restart=False):
     if not running:
         return {}
     targets = {}
-    if os.name == "nt":
+    if sys.platform == "win32":
         helper = Path(__file__).with_name("Close-CodexAndVSCode.ps1")
         bundled = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe"
         runtime = shutil.which("pwsh") or (bundled if bundled.is_file() else shutil.which("powershell.exe"))
@@ -630,11 +657,9 @@ def switch_restart_targets(targets):
 
     targets = dict(targets)
     codex = targets.pop("Codex", None)
-    # LaunchServices can open Codex even when there was no running process to record.
-    if codex is None:
-        codex = ["/usr/bin/open", "-b", "com.openai.codex", "codex://launch"]
     # Open the Codex window after restoring the other applications.
-    targets["Codex"] = codex
+    if codex is not None:
+        targets["Codex"] = codex
     return targets
 
 
