@@ -67,7 +67,7 @@ The dashboard checks saved accounts on startup and shows remaining five-hour and
 | O | Deactivate the active account on this computer |
 | Q or Esc | Exit |
 
-Letter shortcuts act immediately in an interactive terminal. Save open work before switching or deactivating an account. **O** and the web dashboard’s **غیرفعال‌کردن حساب** save the latest local sign-in to a profile before clearing the active sign-in file. If the account has no saved profile yet, the switcher creates one. Select that profile to reactivate it with the saved credentials. Deactivation does not send an OpenAI logout request. Removal archives a profile in the local removed-profiles directory for recovery. A profile's removal leaves the active Codex sign-in in place.
+Letter shortcuts act immediately in an interactive terminal. Save open work before switching or deactivating an account. After a successful switch, the terminal and web dashboard reopen recognized desktop apps that were running. On macOS, they open the Codex window after every successful switch, even if Codex was closed. **O** and the web dashboard’s **غیرفعال‌کردن حساب** save the latest local sign-in to a profile before clearing the active sign-in file. If the account has no saved profile yet, the switcher creates one. Select that profile to reactivate it with the saved credentials. Deactivation does not send an OpenAI logout request. Removal archives a profile in the local removed-profiles directory for recovery. A profile's removal leaves the active Codex sign-in in place.
 
 ## Local account database
 

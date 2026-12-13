@@ -3,6 +3,7 @@
 import argparse
 import base64
 from contextlib import contextmanager
+from dataclasses import dataclass
 import csv
 from datetime import datetime, timezone
 from functools import lru_cache
@@ -11,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import plistlib
 import re
 import shutil
 import signal
@@ -398,7 +400,7 @@ def read_saved(name):
 def matching_processes():
     if os.name == "nt":
         output = subprocess.check_output(["tasklist", "/FO", "CSV", "/NH"], text=True, errors="replace", timeout=10)
-        rows = [(int(row[1]), Path(row[0]).stem) for row in csv.reader(output.splitlines())
+        rows = [(int(row[1]), Path(row[0]).stem, row[0]) for row in csv.reader(output.splitlines())
                 if len(row) > 1 and row[1].isdigit()]
     else:
         output = subprocess.check_output(["ps", "-ax", "-o", "pid=", "-o", "comm="],
@@ -409,24 +411,119 @@ def matching_processes():
             if len(parts) == 2 and parts[0].isdigit():
                 pid, command = parts
                 app = next((part[:-4] for part in Path(command).parts if part.endswith(".app")), None)
-                rows.append((int(pid), app or Path(command).name))
+                rows.append((int(pid), app or Path(command).name, command))
     pattern = re.compile(r"^(?:ChatGPT|(?:OpenAI[- ]?)?Codex|Code|VSCode|Visual Studio Code)(?:$|[- .])",
                          re.IGNORECASE)
-    return [(pid, name) for pid, name in rows if pattern.match(name)
+    return [(pid, name, command) for pid, name, command in rows if pattern.match(name)
             and name.lower() != "codex-windows-sandbox-service"]
 
 
-def close_clients():
+def windows_restart_targets(runtime, running):
+    pids = ",".join(str(pid) for pid, _, _ in running)
+    process_names = {name.casefold() for _, name, _ in running}
+    script = (
+        f"Get-Process -Id {pids} -ErrorAction SilentlyContinue | "
+        "Where-Object { $_.SessionId -eq (Get-Process -Id $PID).SessionId "
+        "-and $_.MainWindowHandle -ne 0 -and $_.Path } | "
+        "ForEach-Object { $_.Path }"
+    )
+    output = subprocess.check_output([str(runtime), "-NoProfile", "-Command",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; " + script],
+        text=True, encoding="utf-8", timeout=10)
+    return {path.stem: [str(path)] for path in map(Path, output.splitlines())
+            if path.stem.casefold() in process_names and path.is_file()}
+
+
+def mac_desktop_bundle(name, command):
+    executable = Path(command)
+    if executable.parent.name == "MacOS" and executable.parent.parent.name == "Contents":
+        bundle = executable.parents[2]
+        if bundle.suffix == ".app" and bundle.stem == name and bundle.is_dir():
+            return bundle
+    return None
+
+
+def mac_bundle_identifier(bundle):
+    try:
+        with (bundle / "Contents" / "Info.plist").open("rb") as info:
+            return plistlib.load(info).get("CFBundleIdentifier")
+    except (OSError, ValueError, AttributeError, plistlib.InvalidFileException):
+        return None
+
+
+def desktop_restart_targets(running):
+    targets = {}
+    for pid, name, command in running:
+        if sys.platform == "darwin":
+            bundle = mac_desktop_bundle(name, command)
+            if bundle is None:
+                continue
+            command = ["/usr/bin/open", "-a", str(bundle)]
+            identifier = mac_bundle_identifier(bundle)
+            if "AppTranslocation" in bundle.parts and identifier:
+                command = ["/usr/bin/open", "-b", identifier]
+            if identifier == "com.openai.codex":
+                # The shared ChatGPT bundle can start without showing its Codex window.
+                command.append("codex://launch")
+                name = "Codex"
+            targets[name] = command
+        elif sys.platform.startswith("linux") and name.lower() in {"code", "code-insiders", "chatgpt"}:
+            try:
+                executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
+            except OSError:
+                continue
+            if executable.name.lower() in {"code", "code-insiders", "chatgpt"}:
+                targets[name] = [str(executable)]
+    return targets
+
+
+def mac_vscode_process(row):
+    return re.match(r"^(?:Visual Studio Code|VSCode|Code)(?:$|[- .])", row[1], re.IGNORECASE) is not None
+
+
+def quit_mac_vscode(running, own_pids):
+    editors = [row for row in running if mac_vscode_process(row)]
+    if not editors:
+        return running
+    pids = [str(pid) for pid, name, command in editors if pid in own_pids and mac_desktop_bundle(name, command)]
+    if pids:
+        # Ask only the main GUI process to quit. Its renderers and extension hosts
+        # must be left alive until it finishes saving window and editor state.
+        script = """
+ObjC.import("AppKit");
+function run(pids) {
+    for (const pid of pids) {
+        const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(Number(pid));
+        if (!app.isNil()) app.terminate;
+    }
+}
+"""
+        subprocess.run(["/usr/bin/osascript", "-l", "JavaScript", "-e", script, *pids],
+                       check=True, timeout=5, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 15
+    while True:
+        remaining = matching_processes()
+        if not any(map(mac_vscode_process, remaining)):
+            return remaining
+        if time.monotonic() >= deadline:
+            raise ValueError("VS Code did not quit normally. Finish saving or close VS Code, then retry.")
+        time.sleep(0.25)
+
+
+def close_clients(*, restart=False):
     if os.environ.get("TERM_PROGRAM") == "vscode":
         raise ValueError("Use a standalone terminal outside VS Code.")
     running = matching_processes()
     if not running:
-        return
+        return {}
+    targets = {}
     if os.name == "nt":
         helper = Path(__file__).with_name("Close-CodexAndVSCode.ps1")
         bundled = Path.home() / ".cache/codex-runtimes/codex-primary-runtime/dependencies/native/powershell/pwsh.exe"
         runtime = shutil.which("pwsh") or (bundled if bundled.is_file() else shutil.which("powershell.exe"))
         if helper.is_file() and runtime:
+            if restart:
+                targets = windows_restart_targets(runtime, running)
             result = subprocess.run([str(runtime), "-NoProfile", "-File", str(helper)], capture_output=True)
             if result.returncode:
                 assert_clients_closed()
@@ -437,7 +534,11 @@ def close_clients():
     else:
         own_output = subprocess.check_output(["ps", "-x", "-o", "pid="], text=True, timeout=10)
         own_pids = {int(pid) for pid in own_output.split() if pid.isdigit()}
-        for pid, _ in running:
+        if restart:
+            targets = desktop_restart_targets([row for row in running if row[0] in own_pids])
+        if sys.platform == "darwin":
+            running = quit_mac_vscode(running, own_pids)
+        for pid, _, _ in running:
             if pid in own_pids:
                 try:
                     os.kill(pid, signal.SIGTERM)
@@ -448,12 +549,13 @@ def close_clients():
                 break
             time.sleep(0.5)
     assert_clients_closed()
+    return targets
 
 
 def assert_clients_closed():
     running = matching_processes()
     if running:
-        names = ", ".join(sorted({name for _, name in running}))
+        names = ", ".join(sorted({name for _, name, _ in running}))
         raise ValueError(f"Close remaining clients and retry: {names}.")
 
 
@@ -499,6 +601,43 @@ def auth_state_lock():
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+@dataclass(frozen=True)
+class AccountChange:
+    message: str
+    reopened: tuple[str, ...] = ()
+    restart_failed: tuple[str, ...] = ()
+
+
+def reopen_clients(targets):
+    reopened, failed = [], []
+    for name, command in targets.items():
+        try:
+            if sys.platform == "darwin":
+                subprocess.run(command, check=True, timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            else:
+                options = {"creationflags": subprocess.DETACHED_PROCESS} if os.name == "nt" else {"start_new_session": True}
+                subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL, **options)
+            reopened.append(name)
+        except (OSError, subprocess.SubprocessError):
+            failed.append(name)
+    return tuple(reopened), tuple(failed)
+
+
+def switch_restart_targets(targets):
+    if sys.platform != "darwin":
+        return targets
+
+    targets = dict(targets)
+    codex = targets.pop("Codex", None)
+    # LaunchServices can open Codex even when there was no running process to record.
+    if codex is None:
+        codex = ["/usr/bin/open", "-b", "com.openai.codex", "codex://launch"]
+    # Open the Codex window after restoring the other applications.
+    targets["Codex"] = codex
+    return targets
+
+
 def change_account(name, notify, *, confirm=True):
     location = codex_home()
     path = location / "auth.json"
@@ -510,15 +649,29 @@ def change_account(name, notify, *, confirm=True):
         try:
             expected_active = identity(path.read_bytes())
         except FileNotFoundError:
-            return "No account is active on this device."
+            return AccountChange("No account is active on this device.")
     else:
         read_saved(name)
     if confirm and input("Save your work. Codex clients and VS Code may close. Continue [y/N]? ").strip().lower() != "y":
-        return "Cancelled."
-    notify("Closing Codex clients and checking for running processes...")
-    close_clients()
+        return AccountChange("Cancelled.")
     with auth_state_lock():
-        return update_local_auth(name, path, expected_active, notify)
+        notify("Closing Codex clients and checking for running processes...")
+        targets = {}
+        if name is None:
+            close_clients()
+        else:
+            targets = close_clients(restart=True)
+        message = update_local_auth(name, path, expected_active, notify)
+        if name is not None:
+            targets = switch_restart_targets(targets)
+        if targets:
+            notify("Reopening desktop clients...")
+        reopened, failed = reopen_clients(targets) if targets else ((), ())
+    if reopened:
+        message += "\nReopened: " + ", ".join(reopened)
+    if failed:
+        message += "\nOpen manually: " + ", ".join(failed)
+    return AccountChange(message, reopened, failed)
 
 
 def remember_active_account(data, fingerprint, *, keep_unsaved):
@@ -566,7 +719,7 @@ def update_local_auth(name, path, expected_active, notify):
             path.unlink(missing_ok=True)
         else:
             staged.replace(path)
-    message = (f"Active account: {name}. Reopen Codex." if name else
+    message = (f"Active account: {name}." if name else
                f"Account deactivated on this device. Select '{current}' to reactivate it.")
     return f"{message}\nBackup: {saved}" if before is not None else message
 
@@ -739,7 +892,7 @@ def show_quotas(redraw, inline, notify, inline_results):
             if choice == "q":
                 return "Quota check complete."
             if choice in ("s", f"s{selected + 1}"):
-                return change_account(name, notify)
+                return change_account(name, notify).message
             if choice == "d":
                 result = remove_profile(name)
                 if name not in profile_ids():
@@ -766,7 +919,7 @@ def show_quotas(redraw, inline, notify, inline_results):
         else:
             name = profile_at(choice, [profile[0] for profile in profiles])
             if name:
-                return change_account(name, notify)
+                return change_account(name, notify).message
 
 
 def ask_profile(data):
@@ -1182,7 +1335,7 @@ def terminal_menu():
                 if choice in ("s", "e", "c", "d") and name is None:
                     raise ValueError("Save or import a profile first.")
                 if choice == "s":
-                    status = change_account(name, notify)
+                    status = change_account(name, notify).message
                 elif choice == "a":
                     status = ask_profile(read_active()[1])
                     for label in sorted(profile_ids()):
@@ -1230,7 +1383,7 @@ def terminal_menu():
                 elif choice == "r":
                     status = show_quotas(redraw, layout == "inline", notify, inline_results)
                 elif choice == "o":
-                    status = change_account(None, notify)
+                    status = change_account(None, notify).message
                     for label in sorted(profile_ids()):
                         inline_results.setdefault(label, ["  Press C to check quota."])
                 elif choice == "d":

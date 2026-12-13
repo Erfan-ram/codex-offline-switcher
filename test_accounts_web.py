@@ -3,6 +3,7 @@ from io import BytesIO
 import json
 import os
 from pathlib import Path
+import plistlib
 import shlex
 import sys
 import tempfile
@@ -403,11 +404,63 @@ class DashboardTests(unittest.TestCase):
     def test_switch_uses_existing_backup_and_active_account_logic(self):
         other = b'{"tokens":{"account_id":"other-account","access_token":"other-secret"}}'
         accounts.save_profile("work", other)
-        with patch.object(accounts, "close_clients"), patch.object(accounts, "assert_clients_closed"):
-            self.assertEqual(self.request("/api/switch", body={"name": "work"})[0], 200)
+        targets = {"Codex": ["codex-desktop"], "Visual Studio Code": ["code"]}
+
+        def reopen(commands):
+            self.assertEqual(accounts.read_active()[1], other)
+            self.assertEqual(commands, targets)
+            return ("Codex",), ("Visual Studio Code",)
+
+        with (patch.object(accounts, "close_clients", return_value=targets) as close,
+              patch.object(accounts, "assert_clients_closed"),
+              patch.object(accounts, "switch_restart_targets", return_value=targets),
+              patch.object(accounts, "reopen_clients", side_effect=reopen) as launch):
+            status, body = self.request("/api/switch", body={"name": "work"})
+        self.assertEqual(status, 200)
+        self.assertIn("دستی باز کن: Visual Studio Code", json.loads(body)["message"])
+        close.assert_called_once_with(restart=True)
+        launch.assert_called_once_with(targets)
         self.assertEqual(accounts.read_active()[1], other)
         backups = list((accounts.store_path() / "backups").iterdir())
         self.assertEqual([accounts.read_package(path) for path in backups], [self.active])
+
+    def test_failed_switch_does_not_launch_clients_with_the_old_account(self):
+        accounts.save_profile("work", self.active)
+        with (patch.object(accounts, "close_clients", return_value={"Codex": ["codex-desktop"]}),
+              patch.object(accounts, "update_local_auth", side_effect=ValueError("switch failed")),
+              patch.object(accounts, "reopen_clients") as launch):
+            self.assertEqual(self.request("/api/switch", body={"name": "work"})[0], 400)
+        launch.assert_not_called()
+        self.assertEqual(accounts.read_active()[1], self.active)
+
+    def test_mac_opens_codex_after_each_switch_even_without_a_running_codex_process(self):
+        other = self.active.replace(b"sample-account", b"another-account")
+        accounts.save_profile("personal", self.active)
+        accounts.save_profile("work", other)
+        fallback = ["/usr/bin/open", "-b", "com.openai.codex", "codex://launch"]
+        running = ["/usr/bin/open", "-a", "/Applications/ChatGPT.app", "codex://launch"]
+        editor = ["/usr/bin/open", "-a", "/Applications/Visual Studio Code.app"]
+        expected = iter([
+            (other, [("Visual Studio Code", editor), ("Codex", running)]),
+            (self.active, [("Visual Studio Code", editor), ("Codex", fallback)]),
+            (other, [("Codex", fallback)]),
+        ])
+
+        def reopen(targets):
+            credential, commands = next(expected)
+            self.assertEqual(accounts.read_active()[1], credential)
+            self.assertEqual(list(targets.items()), commands)
+            return tuple(targets), ()
+
+        with (patch.object(accounts.sys, "platform", "darwin"),
+              patch.object(accounts, "close_clients", side_effect=[
+                  {"Codex": running, "Visual Studio Code": editor}, {"Visual Studio Code": editor}, {},
+              ]),
+              patch.object(accounts, "assert_clients_closed"),
+              patch.object(accounts, "reopen_clients", side_effect=reopen) as launch):
+            for name in ("work", "personal", "work"):
+                self.assertEqual(self.request("/api/switch", body={"name": name})[0], 200)
+        self.assertEqual(launch.call_count, 3)
 
     def test_web_deactivation_keeps_latest_credentials_for_offline_reactivation(self):
         accounts.save_profile("personal", self.active)
@@ -424,14 +477,17 @@ class DashboardTests(unittest.TestCase):
             self.assertIsNone(json.loads(body)["active"])
             self.assertFalse(json.loads(body)["profiles"][0]["active"])
             close.side_effect = None
-            self.assertEqual(self.request("/api/switch", body={"name": "personal"})[0], 200)
+            close.return_value = {}
+            with patch.object(accounts, "reopen_clients", return_value=((), ())):
+                self.assertEqual(self.request("/api/switch", body={"name": "personal"})[0], 200)
             self.assertEqual(auth_file.read_bytes(), latest)
 
     def test_terminal_o_saves_unsaved_account_before_deactivating_it(self):
         with (patch.object(accounts, "can_redraw", return_value=False),
               patch.object(accounts, "draw_screen"),
-              patch.object(accounts, "close_clients"),
+              patch.object(accounts, "close_clients", return_value={}),
               patch.object(accounts, "assert_clients_closed"),
+              patch.object(accounts, "reopen_clients", return_value=((), ())),
               patch("builtins.input", side_effect=["o", "y", "s", "y", "q"])):
             accounts.terminal_menu()
         self.assertEqual(accounts.read_saved("account"), self.active)
@@ -446,6 +502,58 @@ class DashboardTests(unittest.TestCase):
 
 
 class TerminalLaunchTests(unittest.TestCase):
+    def test_mac_waits_for_vscode_and_its_helpers_before_signalling_other_clients(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bundle = root / "Visual Studio Code.app"
+        editor = (101, bundle.stem, str(bundle / "Contents/MacOS/Electron"))
+        renderer = (102, bundle.stem, str(bundle / "Contents/Frameworks/Code Helper.app/Contents/MacOS/Code Helper"))
+        codex = (103, "codex", "/usr/local/bin/codex")
+        bundle.mkdir()
+        with (patch.object(accounts.sys, "platform", "darwin"),
+              patch.object(accounts, "matching_processes", side_effect=[
+                  [editor, renderer, codex], [renderer, codex], [codex], [], [],
+              ]),
+              patch.object(accounts.subprocess, "check_output", return_value="101 102 103"),
+              patch.object(accounts.subprocess, "run") as quit_app,
+              patch.object(accounts.time, "sleep"),
+              patch.object(accounts.os, "kill") as signal_process):
+            targets = accounts.close_clients(restart=True)
+        self.assertEqual(quit_app.call_args.args[0][-1], "101")
+        signal_process.assert_called_once_with(103, accounts.signal.SIGTERM)
+        self.assertEqual(targets, {bundle.stem: ["/usr/bin/open", "-a", str(bundle)]})
+
+    def test_mac_aborts_instead_of_killing_vscode_when_quit_is_cancelled(self):
+        editor = (101, "Visual Studio Code", "/missing/Visual Studio Code.app/Contents/MacOS/Electron")
+        with (patch.object(accounts.sys, "platform", "darwin"),
+              patch.object(accounts, "matching_processes", return_value=[editor]),
+              patch.object(accounts.subprocess, "check_output", return_value="101"),
+              patch.object(accounts.time, "monotonic", side_effect=[0, 16]),
+              patch.object(accounts.os, "kill") as signal_process):
+            with self.assertRaisesRegex(ValueError, "VS Code did not quit normally"):
+                accounts.close_clients()
+        signal_process.assert_not_called()
+
+    def test_mac_restart_opens_codex_window_from_the_shared_chatgpt_bundle(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        bundle = root / "ChatGPT.app"
+        executable = bundle / "Contents" / "MacOS" / "ChatGPT"
+        executable.parent.mkdir(parents=True)
+        (bundle / "Contents" / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "com.openai.codex"})
+        )
+        code = root / "Visual Studio Code.app"
+        code_executable = code / "Contents" / "MacOS" / "Electron"
+        code_executable.parent.mkdir(parents=True)
+        helper = bundle / "Contents" / "Frameworks" / "Codex Helper.app" / "Contents" / "MacOS" / "Codex Helper"
+        helper.parent.mkdir(parents=True)
+        running = [(1, "ChatGPT", str(executable)), (2, "ChatGPT", str(helper)),
+                   (3, "Visual Studio Code", str(code_executable))]
+        with patch.object(accounts.sys, "platform", "darwin"):
+            self.assertEqual(accounts.desktop_restart_targets(running), {
+                "Codex": ["/usr/bin/open", "-a", str(bundle), "codex://launch"],
+                "Visual Studio Code": ["/usr/bin/open", "-a", str(code)],
+            })
+
     def test_mac_launches_command_file_in_terminal(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         with (patch.object(accounts_web.sys, "platform", "darwin"),

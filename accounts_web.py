@@ -51,6 +51,7 @@ ACTION_ERRORS = {
     "/api/terminal": "باز کردن ترمینال ممکن نشد. برنامهٔ ترمینال دستگاه رو بررسی کن.",
 }
 PROFILE_ERRORS = {
+    "VS Code did not quit normally": "VS Code هنوز بسته نشده. ذخیرهٔ فایل‌ها رو کامل کن یا VS Code رو ببند و دوباره تلاش کن.",
     "Use 1–40 ASCII": "نام پروفایل باید ۱ تا ۴۰ کاراکتر انگلیسی باشه و با حرف یا عدد شروع بشه. خط تیره و زیرخط هم مجازن.",
     "That profile name belongs": "این نام قبلاً برای حساب دیگه‌ای استفاده شده.",
     "This account is already saved as ": "این حساب قبلاً با نام «{name}» ذخیره شده. همون نام رو وارد کن.",
@@ -520,8 +521,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             label = accounts.save_profile(name, accounts.read_active()[1])
             return {"message": f"پروفایل «{label}» ذخیره شد."}
         if self.path == "/api/switch":
-            accounts.change_account(name, print, confirm=False)
-            return {"message": f"پروفایل «{name}» فعاله. حالا می‌تونی کدکس رو دوباره باز کنی."}
+            result = accounts.change_account(name, print, confirm=False)
+            message = f"پروفایل «{name}» فعاله."
+            if result.reopened:
+                message += "\nبرای باز کردن دوبارهٔ این برنامه‌ها درخواست فرستاده شد: " + "، ".join(result.reopened)
+            if result.restart_failed:
+                message += "\nاین برنامه‌ها رو دستی باز کن: " + "، ".join(result.restart_failed)
+            return {"message": message}
         if self.path == "/api/remove":
             accounts.remove_profile(name, confirm=False)
             return {"message": f"پروفایل «{name}» حذف شد. نسخهٔ بازیابی در پوشهٔ removed-profiles ذخیره شد."}
