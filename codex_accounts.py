@@ -637,12 +637,16 @@ class AccountChange:
 
 def reopen_clients(targets):
     reopened, failed = [], []
-    for name, command in targets.items():
+    items = list(targets.items())
+    if sys.platform == "win32":
+        # Start the account client before heavy editors/extension hosts compete for IO.
+        items.sort(key=lambda item: 0 if item[0].casefold() in {"chatgpt", "codex", "openai codex"} else 1)
+    for name, command in items:
         try:
             if sys.platform == "darwin":
                 subprocess.run(command, check=True, timeout=8, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             else:
-                options = {"creationflags": subprocess.DETACHED_PROCESS} if os.name == "nt" else {"start_new_session": True}
+                options = {"creationflags": subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
                 subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                  stderr=subprocess.DEVNULL, **options)
             reopened.append(name)

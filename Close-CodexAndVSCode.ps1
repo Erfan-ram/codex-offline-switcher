@@ -25,6 +25,7 @@ function Format-Processes($Processes) {
 $running = @(Get-AuthBlockingProcesses)
 $localProcesses = @($running | Where-Object SessionId -eq $sessionId)
 $requestedClose = $false
+$requestedWindowIds = @()
 
 # Give visible apps time to save and shut down normally.
 foreach ($process in $localProcesses) {
@@ -32,6 +33,7 @@ foreach ($process in $localProcesses) {
         if ($process.MainWindowHandle -ne [IntPtr]::Zero -and $process.CloseMainWindow()) {
             Write-Host "Requested a normal quit for $($process.ProcessName) (PID $($process.Id))."
             $requestedClose = $true
+            $requestedWindowIds += $process.Id
         }
     } catch {
         if (-not $process.HasExited) { Write-Warning "Could not request a normal quit for PID $($process.Id)." }
@@ -41,14 +43,20 @@ foreach ($process in $localProcesses) {
 if ($requestedClose) {
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
     do {
-        Start-Sleep -Milliseconds 500
-        $localProcesses = @(Get-AuthBlockingProcesses | Where-Object SessionId -eq $sessionId)
-    } while ($localProcesses.Count -and [DateTime]::UtcNow -lt $deadline)
+        # Wait for the windows asked to quit, not lingering background workers.
+        # Give an unsaved-work dialog the same full grace period as before.
+        $remainingWindows = @(Get-Process -Id $requestedWindowIds -ErrorAction SilentlyContinue | Where-Object {
+            $_.SessionId -eq $sessionId -and $_.MainWindowHandle -ne [IntPtr]::Zero
+        })
+        if (-not $remainingWindows.Count) { break }
+        Start-Sleep -Milliseconds 200
+    } while ([DateTime]::UtcNow -lt $deadline)
 }
 
 # Refresh the process list each pass to catch workers that briefly restart.
 for ($attempt = 0; $attempt -lt 6; $attempt++) {
     $localProcesses = @(Get-AuthBlockingProcesses | Where-Object SessionId -eq $sessionId)
+    if (-not $localProcesses.Count) { break }
     foreach ($process in $localProcesses) {
         try {
             if (-not $process.HasExited) {
@@ -60,9 +68,9 @@ for ($attempt = 0; $attempt -lt 6; $attempt++) {
         }
     }
 
-    Start-Sleep -Milliseconds 750
     $running = @(Get-AuthBlockingProcesses)
     if (-not @($running | Where-Object SessionId -eq $sessionId).Count) { break }
+    Start-Sleep -Milliseconds 200
 }
 
 $running = @(Get-AuthBlockingProcesses)

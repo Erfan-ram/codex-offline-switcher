@@ -523,6 +523,15 @@ class TerminalLaunchTests(unittest.TestCase):
         self.assertEqual(targets["Code"], [str(editor)])
         self.assertNotIn("Codex", targets)
 
+    def test_windows_reopen_starts_chatgpt_before_editor_without_waiting(self):
+        with patch.object(accounts.sys, "platform", "win32"), \
+             patch.object(accounts.subprocess, "Popen") as launch:
+            reopened, failed = accounts.reopen_clients({"Code":["Code.exe"], "ChatGPT":["explorer.exe","shell:AppsFolder\\OpenAI.App!App"]})
+        self.assertEqual(reopened, ("ChatGPT", "Code"))
+        self.assertEqual(failed, ())
+        self.assertEqual(launch.call_args_list[0].args[0][0], "explorer.exe")
+        self.assertEqual(launch.call_count, 2)
+
     def test_windows_never_adds_an_app_absent_from_running_snapshot(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         chatgpt = root / "ChatGPT.exe"
