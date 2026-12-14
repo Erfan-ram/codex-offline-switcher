@@ -506,7 +506,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
                         if self.path == "/api/export":
                             self.download_package(name)
                             return
-                        result = self.apply_action(name)
+                        auto_reopen = body.get("auto_reopen", True)
+                        if type(auto_reopen) is not bool:
+                            raise DashboardError("گزینهٔ بازکردن خودکار معتبر نیست.")
+                        result = self.apply_action(name, auto_reopen=auto_reopen)
             self.send_json(result)
         except (BrokenPipeError, ConnectionResetError):
             return
@@ -516,12 +519,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
             if restart:
                 Thread(target=self.server.shutdown, daemon=True).start()
 
-    def apply_action(self, name):
+    def apply_action(self, name, *, auto_reopen=True):
         if self.path == "/api/save":
             label = accounts.save_profile(name, accounts.read_active()[1])
             return {"message": f"پروفایل «{label}» ذخیره شد."}
         if self.path == "/api/switch":
-            result = accounts.change_account(name, print, confirm=False)
+            result = accounts.change_account(name, print, confirm=False) if auto_reopen else accounts.change_account(name, print, confirm=False, auto_reopen=False)
             message = f"پروفایل «{name}» فعاله."
             if result.reopened:
                 message += "\nبرای باز کردن دوبارهٔ این برنامه‌ها درخواست فرستاده شد: " + "، ".join(result.reopened)

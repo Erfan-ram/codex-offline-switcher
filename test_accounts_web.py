@@ -433,6 +433,24 @@ class DashboardTests(unittest.TestCase):
         launch.assert_not_called()
         self.assertEqual(accounts.read_active()[1], self.active)
 
+    def test_switch_with_auto_reopen_off_closes_but_never_launches(self):
+        other = b'{"tokens":{"account_id":"other","access_token":"other-secret"}}'
+        accounts.save_profile("work", other)
+        with patch.object(accounts, "close_clients", return_value={}) as close, \
+             patch.object(accounts, "assert_clients_closed"), \
+             patch.object(accounts, "reopen_clients") as launch:
+            status, _ = self.request("/api/switch", body={"name":"work", "auto_reopen":False})
+        self.assertEqual(status, 200)
+        close.assert_called_once_with()
+        launch.assert_not_called()
+        self.assertEqual(accounts.read_active()[1], other)
+
+    def test_switch_rejects_non_boolean_auto_reopen(self):
+        accounts.save_profile("work", self.active)
+        with patch.object(accounts, "change_account") as change:
+            self.assertEqual(self.request("/api/switch", body={"name":"work","auto_reopen":"false"})[0], 400)
+        change.assert_not_called()
+
     def test_mac_reopens_only_clients_that_were_running(self):
         other = self.active.replace(b"sample-account", b"another-account")
         accounts.save_profile("personal", self.active)

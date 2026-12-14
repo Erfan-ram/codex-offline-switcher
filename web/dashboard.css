@@ -505,3 +505,5 @@ tr.has-reset td:first-child { box-shadow: inset -2px 0 #7bd8b3; }
   .table-countdown { font-size: .75rem; }
   .detail { padding: 20px; }
 }
+.quota-toolbar { flex-wrap: wrap; justify-content: flex-end; }
+#auto-reopen { border-color: #486854; }

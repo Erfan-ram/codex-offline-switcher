@@ -5,7 +5,7 @@ const token = document.querySelector('meta[name="codex-token"]').content;
 const state = {
   profiles: [], active: null, selected: null, quota: new Map(), pending: new Set(),
   refreshing: false, action: null, busy: false, quotaTasks: new Map(),
-  autoRefresh: true, refreshTimer: null, restarting: false, updateChecking: false,
+  autoRefresh: true, refreshTimer: null, restarting: false, updateChecking: false, autoReopen: true,
 };
 const dialog = byId("action-dialog");
 const locale = "fa-IR";
@@ -440,7 +440,7 @@ function openDialog(action, targetName = state.selected) {
     reset: ["سهمیهٔ «" + name + "» ریست شود؟", "با تأیید، یک اعتبار ریست این اکانت مصرف می‌شود و بازه‌های واجد شرایط بازنشانی می‌شوند.", "مصرف یک اعتبار و ریست"],
     save: ["ذخیرهٔ پروفایل فعال", "حساب فعال کدکس رو روی همین دستگاه ذخیره کن.", "ذخیرهٔ پروفایل"],
     import: ["وارد کردن پروفایل‌ها", "فایل ZIP را انتخاب کن یا روی صفحه بینداز. ابتدا مشخصات حساب‌ها را بررسی کن.", "تأیید و ذخیره"],
-    switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهات رو ذخیره کن. بعد از تعویض حساب، در مک پنجرهٔ کدکس باز می‌شه. اگر VS Code باز بوده، دوباره باز می‌شه.", "تعویض حساب"],
+    switch: [`پروفایل «${name}» فعال بشه؟`, "اول کارهایت را ذخیره کن؛ ChatGPT/Codex Desktop در ویندوز کامل و اجباری بسته می‌شود. " + (state.autoReopen ? "فقط برنامه‌هایی که باز بودند پس از سوییچ دوباره باز می‌شوند." : "بازکردن خودکار خاموش است؛ برنامه‌ها بسته می‌مانند."), "تعویض حساب"],
     remove: [`پروفایل «${name}» حذف بشه؟`, "اگر سهمیه در دسترس نیست، اول «تازه‌سازی ورود» را امتحان کن؛ شاید فقط توکن منقضی شده باشد. در صورت حذف، یک نسخه برای بازیابی روی دستگاه می‌ماند.", "حذف «" + name + "»"],
     "sign-out": [name ? `حساب «${name}» روی این دستگاه غیرفعال بشه؟` : "حساب فعال روی این دستگاه غیرفعال بشه؟",
       "آخرین اطلاعات ورود در پروفایل ذخیره می‌شه تا بتونی دوباره فعالش کنی. اول کارهات رو ذخیره کن؛ ممکنه کدکس و VS Code بسته بشن.",
@@ -643,7 +643,8 @@ byId("action-form").addEventListener("submit", async (event) => {
       if (state.action.preview.kind === "single" && !label) throw new Error("نام پروفایل را وارد کن.");
       result = await request("import", {body: file, type: "application/zip", headers: {"X-Profile-Name": label}});
     } else {
-      result = await request(type, {body: {name: type === "save" ? fields.get("name") : (name || "")}});
+      result = await request(type, {body: {name: type === "save" ? fields.get("name") : (name || ""),
+        ...(type === "switch" ? {auto_reopen: state.autoReopen} : {})}});
       if (type === "remove") state.quota.delete(name);
     }
     dialog.close();
@@ -684,6 +685,16 @@ document.addEventListener("drop", (event) => {
 });
 byId("search").addEventListener("input", renderProfiles);
 byId("auto-refresh").addEventListener("click", () => setAutoRefresh(!state.autoRefresh));
+function setAutoReopen(enabled) {
+  state.autoReopen = enabled;
+  byId("auto-reopen").setAttribute("aria-checked", String(enabled));
+  byId("auto-reopen-status").textContent = enabled ? "روشن" : "خاموش";
+}
+try { setAutoReopen(localStorage.getItem("codex-accounts-auto-reopen") !== "false"); } catch { setAutoReopen(true); }
+byId("auto-reopen").addEventListener("click", () => {
+  setAutoReopen(!state.autoReopen);
+  try { localStorage.setItem("codex-accounts-auto-reopen", String(state.autoReopen)); } catch { }
+});
 document.addEventListener("click", async (event) => {
   const target = event.target.closest("button");
   const row = event.target.closest("[data-row-profile]");

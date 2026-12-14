@@ -24,6 +24,15 @@ function Format-Processes($Processes) {
 
 $running = @(Get-AuthBlockingProcesses)
 $localProcesses = @($running | Where-Object SessionId -eq $sessionId)
+# Stop account desktop clients completely; editors retain normal-close grace.
+foreach ($process in $localProcesses) {
+    if ($process.ProcessName -match '^(?:ChatGPT|(?:OpenAI[- ]?)?Codex)(?:$|[- .])') {
+        try { Stop-Process -InputObject $process -Force -ErrorAction Stop } catch {
+            if (-not $process.HasExited) { throw }
+        }
+    }
+}
+$localProcesses = @(Get-AuthBlockingProcesses | Where-Object SessionId -eq $sessionId)
 $requestedClose = $false
 $requestedWindowIds = @()
 
@@ -60,7 +69,7 @@ for ($attempt = 0; $attempt -lt 6; $attempt++) {
     foreach ($process in $localProcesses) {
         try {
             if (-not $process.HasExited) {
-                Stop-Process -InputObject $process -ErrorAction Stop
+                Stop-Process -InputObject $process -Force -ErrorAction Stop
                 Write-Host "Stopped $($process.ProcessName) (PID $($process.Id))."
             }
         } catch {

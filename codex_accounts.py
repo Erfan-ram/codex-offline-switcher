@@ -667,7 +667,7 @@ def switch_restart_targets(targets):
     return targets
 
 
-def change_account(name, notify, *, confirm=True):
+def change_account(name, notify, *, confirm=True, auto_reopen=True):
     location = codex_home()
     path = location / "auth.json"
     assert_file_storage(location)
@@ -686,7 +686,7 @@ def change_account(name, notify, *, confirm=True):
     with auth_state_lock():
         notify("Closing Codex clients and checking for running processes...")
         targets = {}
-        if name is None:
+        if name is None or not auto_reopen:
             close_clients()
         else:
             targets = close_clients(restart=True)

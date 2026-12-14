@@ -94,3 +94,5 @@ Press **B — Export all** and choose a destination folder. On the other compute
 Command-line alternatives are --export-all and --import-all /path/to/group.zip. These are available on Windows, macOS and Linux. Group exports contain credentials for every saved account. Keep them private.
 
 The dashboard checks for application updates on startup, every five minutes while visible, and when returning to the tab. A new-version badge beside the sidebar update button and a banner indicate an available update. Installation still requires your confirmation. Background check failures preserve the last known update status and do not interrupt account operations.
+
+On Windows, switching now force-stops ChatGPT/Codex Desktop before replacing authentication; save work first. VS Code retains its normal-close grace period. The home-page switch **بازکردن پس از سوییچ** controls whether previously running applications are reopened after a successful switch. Its choice is saved in this browser. When off, programs stay closed; closing and verification still happen before the account change. This switch does not open applications that were already closed.
